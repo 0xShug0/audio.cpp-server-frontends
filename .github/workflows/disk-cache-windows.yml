@@ -1,0 +1,66 @@
+name: Framework disk cache Windows validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disk-cache:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: d6c0686c74a2ff300c713cb21be851c43dc7f1b3
+          path: source
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Record source and environment
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results | Out-Null
+          $actual = git -C source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne 'd6c0686c74a2ff300c713cb21be851c43dc7f1b3') { throw 'Unexpected source revision' }
+          $actual | Set-Content results/source.txt
+          "Runner: $env:RUNNER_NAME" | Set-Content results/environment.log
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Out-String | Add-Content results/environment.log
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores | Out-String | Add-Content results/environment.log
+          cmake --version 2>&1 | Tee-Object -FilePath results/cmake-version.log
+          cl 2>&1 | Out-File results/compiler.log
+      - name: Configure Debug cache unit test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S source -B source/build/debug -G Ninja `
+            -DCMAKE_BUILD_TYPE=Debug `
+            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_VULKAN=OFF `
+            -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_NATIVE=OFF `
+            -DENGINE_BUILD_TESTS=ON -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF `
+            -DAUDIOCPP_MODEL_SET=core `
+            -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF `
+            -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF `
+            2>&1 | Tee-Object -FilePath results/configure.log
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+      - name: Build disk_cache_test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build source/build/debug --target disk_cache_test --parallel 12 `
+            2>&1 | Tee-Object -FilePath results/build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          Get-FileHash source/build/debug/bin/disk_cache_test.exe -Algorithm SHA256 | Format-List | Out-File results/binary-sha256.txt
+      - name: Run disk cache unit test with logging
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ctest --test-dir source/build/debug -R '^disk_cache_test$' --verbose --timeout 60 `
+            2>&1 | Tee-Object -FilePath results/test.log
+          if ($LASTEXITCODE -ne 0) { throw 'Cache test failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: disk-cache-windows-results
+          path: |
+            results/
+            source/build/debug/Testing/Temporary/LastTest.log
+          retention-days: 7
