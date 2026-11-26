@@ -1,5 +1,8 @@
 name: Framework disk cache Windows validation
 on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/disk-cache-windows.yml]
   workflow_dispatch:
 permissions:
   contents: read
