@@ -61,7 +61,15 @@ jobs:
             Get-FileHash $target -Algorithm SHA256 | Format-List | Out-File -Append results/model-sha256.txt
           }
           "MODEL_PATH=$((Resolve-Path "model-cache/$prefix/english-18m-refl-f32.gguf").Path)" | Out-File -Append $env:GITHUB_ENV
+      - uses: actions/cache/restore@v4
+        id: server-cache
+        with:
+          path: |
+            baseline/build/debug/bin
+            candidate/build/debug/bin
+          key: windows-console-9648f0d-89cde5d3-debug-v1
       - name: Build pinned main and PR Debug servers
+        if: steps.server-cache.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference='Stop'
           foreach($arm in @('baseline','candidate')) {
@@ -78,6 +86,13 @@ jobs:
             & "$arm/build/debug/bin/audiocpp_server.exe" --version | Out-File "results/$arm-version.txt"
             Get-FileHash "$arm/build/debug/bin/audiocpp_server.exe" -Algorithm SHA256 | Format-List | Out-File "results/$arm-binary-sha256.txt"
           }
+      - uses: actions/cache/save@v4
+        if: steps.server-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            baseline/build/debug/bin
+            candidate/build/debug/bin
+          key: windows-console-9648f0d-89cde5d3-debug-v1
       - name: Test real console close and Ctrl+C
         run: |
           conda run --no-capture-output -n qwen3-tts pwsh -NoProfile -File .github/tests/pr1456-windows.ps1 2>&1 | Tee-Object results/test-console.log

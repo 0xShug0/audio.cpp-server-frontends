@@ -10,6 +10,10 @@ public static class ConsoleProbe {
  [StructLayout(LayoutKind.Sequential)] public struct PI {public IntPtr process,thread; public int pid,tid;}
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateProcess(string app,System.Text.StringBuilder command,IntPtr a,IntPtr b,bool inherit,uint flags,IntPtr env,string cwd,ref STARTUPINFO si,out PI pi);
  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr handle,out uint code);
+ static readonly System.Collections.Generic.Dictionary<int,IntPtr> processes=new System.Collections.Generic.Dictionary<int,IntPtr>();
+ public static uint ExitCode(int pid){uint code;if(!GetExitCodeProcess(processes[pid],out code))throw new Exception("GetExitCodeProcess: "+Marshal.GetLastWin32Error());if(code==259)throw new Exception("Process is still active");return code;}
+ public static void Release(int pid){IntPtr handle;if(processes.TryGetValue(pid,out handle)){CloseHandle(handle);processes.Remove(pid);}}
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool AttachConsole(uint pid);
  [DllImport("kernel32.dll")] static extern bool FreeConsole();
  [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
@@ -19,7 +23,7 @@ public static class ConsoleProbe {
  public static int Start(string exe,string args,string cwd,string title) {
  var si=new STARTUPINFO();si.cb=Marshal.SizeOf(si);si.title=title;PI pi;
  if(!CreateProcess(exe,new System.Text.StringBuilder("\""+exe+"\" "+args),IntPtr.Zero,IntPtr.Zero,false,0x10,IntPtr.Zero,cwd,ref si,out pi))throw new Exception("CreateProcess: "+Marshal.GetLastWin32Error());
- CloseHandle(pi.thread);CloseHandle(pi.process);return pi.pid;
+ CloseHandle(pi.thread);processes.Add(pi.pid,pi.process);return pi.pid;
  }
  public static void Signal(int pid,bool close) {
  FreeConsole();if(!AttachConsole((uint)pid))throw new Exception("AttachConsole: "+Marshal.GetLastWin32Error());
@@ -76,11 +80,12 @@ function Run-Case([string]$arm,[string]$scenario,[int]$port) {
   if($sender.ExitCode -ne 0){throw "Signal helper failed: $($sender.ExitCode)"}
   if(!$child.WaitForExit(15000)){throw 'Server did not exit after console event'}
   $watch.Stop();$log=Get-Content "$prefix.log" -Raw
-  $row=[ordered]@{arm=$arm;scenario=$scenario;exit_code=$child.ExitCode;exit_hex=('0x{0:X8}' -f ([uint32]([int64]$child.ExitCode -band [int64]4294967295)));exit_ms=$watch.Elapsed.TotalMilliseconds;request_pending_at_signal=$pending;shutdown_line=($log -match 'console control event received; shutting down');request_completed=($log -match 'session.wall_ms')}
+  $exitCode=[ConsoleProbe]::ExitCode($childId)
+  $row=[ordered]@{arm=$arm;scenario=$scenario;exit_code=$exitCode;exit_hex=('0x{0:X8}' -f $exitCode);exit_ms=$watch.Elapsed.TotalMilliseconds;request_pending_at_signal=$pending;shutdown_line=($log -match 'console control event received; shutting down');request_completed=($log -match 'session.wall_ms')}
   if($task -and $task.IsCompletedSuccessfully){$row.request_http_status=[int]$task.Result.StatusCode}
   $all.Add([pscustomobject]$row)
  }catch{$all.Add([pscustomobject]@{arm=$arm;scenario=$scenario;error=$_.Exception.ToString()})}
- finally{if($child -and !$child.HasExited){$child.Kill($true);$child.WaitForExit()};if($client){$client.Dispose()}}
+ finally{if($child -and !$child.HasExited){$child.Kill($true);$child.WaitForExit()};if($client){$client.Dispose()};if($child){[ConsoleProbe]::Release($child.Id)}}
  $all|ConvertTo-Json -Depth 6|Set-Content (Join-Path $results 'results.json')
 }
 Run-Case 'baseline' 'idle' 19056
