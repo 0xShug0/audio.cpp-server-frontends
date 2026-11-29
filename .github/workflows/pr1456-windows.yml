@@ -1,0 +1,90 @@
+name: PR 1456 Windows console shutdown
+on:
+  push:
+    branches: [validation/pr1456-windows]
+    paths:
+      - .github/workflows/pr1456-windows.yml
+      - .github/tests/pr1456-windows.ps1
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  console-shutdown:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: 9648f0d2eee8194bd1b09659c34d10c9ffdd958e
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: 89cde5d3202a50faeddbda97b992959197183a92
+          path: candidate
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: qwen3-tts
+          python-version: '3.11'
+          auto-activate-base: false
+      - name: Record revisions and environment
+        run: |
+          New-Item -ItemType Directory -Force results | Out-Null
+          git -C baseline rev-parse HEAD | Set-Content results/baseline-sha.txt
+          git -C candidate rev-parse HEAD | Set-Content results/candidate-sha.txt
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version | Out-File results/environment.txt
+          "Runner: $env:RUNNER_NAME" | Add-Content results/environment.txt
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores | Out-String | Add-Content results/environment.txt
+      - uses: actions/cache@v4
+        with:
+          path: model-cache
+          key: pocket-small-windows-260c7cdefe0c7508190235869deae079782dd5e4
+      - name: Download model inside runner
+        run: |
+          $ErrorActionPreference='Stop'
+          $prefix='PocketTTS-Small-GGUF/english-18m-refl'
+          foreach($relative in @('english-18m-refl-f32.gguf','embeddings/alba.safetensors')) {
+            $target=Join-Path (Join-Path 'model-cache' $prefix) $relative
+            if(!(Test-Path $target)) {
+              New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+              Invoke-WebRequest "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/260c7cdefe0c7508190235869deae079782dd5e4/$prefix/$relative" -OutFile "$target.tmp"
+              Move-Item "$target.tmp" $target
+            }
+            Get-FileHash $target -Algorithm SHA256 | Format-List | Out-File -Append results/model-sha256.txt
+          }
+          "MODEL_PATH=$((Resolve-Path "model-cache/$prefix/english-18m-refl-f32.gguf").Path)" | Out-File -Append $env:GITHUB_ENV
+      - name: Build pinned main and PR Debug servers
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($arm in @('baseline','candidate')) {
+            cmake -S $arm -B "$arm/build/debug" -G Ninja -DCMAKE_BUILD_TYPE=Debug `
+              -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_VULKAN=OFF `
+              -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_NATIVE=OFF `
+              -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF `
+              -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=pocket_tts_small `
+              -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF `
+              2>&1 | Tee-Object "results/$arm-configure.log"
+            if($LASTEXITCODE -ne 0){throw "$arm configure failed"}
+            cmake --build "$arm/build/debug" --target audiocpp_server --parallel 12 2>&1 | Tee-Object "results/$arm-build.log"
+            if($LASTEXITCODE -ne 0){throw "$arm build failed"}
+            & "$arm/build/debug/bin/audiocpp_server.exe" --version | Out-File "results/$arm-version.txt"
+            Get-FileHash "$arm/build/debug/bin/audiocpp_server.exe" -Algorithm SHA256 | Format-List | Out-File "results/$arm-binary-sha256.txt"
+          }
+      - name: Test real console close and Ctrl+C
+        run: |
+          conda run --no-capture-output -n qwen3-tts pwsh -NoProfile -File .github/tests/pr1456-windows.ps1 2>&1 | Tee-Object results/test-console.log
+          if($LASTEXITCODE -ne 0){throw 'Console shutdown validation failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr1456-windows-console-results
+          path: results/
+          retention-days: 7
