@@ -76,7 +76,7 @@ function Run-Case([string]$arm,[string]$scenario,[int]$port) {
   if($sender.ExitCode -ne 0){throw "Signal helper failed: $($sender.ExitCode)"}
   if(!$child.WaitForExit(15000)){throw 'Server did not exit after console event'}
   $watch.Stop();$log=Get-Content "$prefix.log" -Raw
-  $row=[ordered]@{arm=$arm;scenario=$scenario;exit_code=$child.ExitCode;exit_hex=('0x{0:X8}' -f ([uint32]([int64]$child.ExitCode -band 0xffffffff)));exit_ms=$watch.Elapsed.TotalMilliseconds;request_pending_at_signal=$pending;shutdown_line=($log -match 'console control event received; shutting down');request_completed=($log -match 'session.wall_ms')}
+  $row=[ordered]@{arm=$arm;scenario=$scenario;exit_code=$child.ExitCode;exit_hex=('0x{0:X8}' -f ([uint32]([int64]$child.ExitCode -band [int64]4294967295)));exit_ms=$watch.Elapsed.TotalMilliseconds;request_pending_at_signal=$pending;shutdown_line=($log -match 'console control event received; shutting down');request_completed=($log -match 'session.wall_ms')}
   if($task -and $task.IsCompletedSuccessfully){$row.request_http_status=[int]$task.Result.StatusCode}
   $all.Add([pscustomobject]$row)
  }catch{$all.Add([pscustomobject]@{arm=$arm;scenario=$scenario;error=$_.Exception.ToString()})}
