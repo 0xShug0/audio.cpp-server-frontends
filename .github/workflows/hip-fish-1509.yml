@@ -1,0 +1,235 @@
+name: Fish Audio HIP old-main-PR1509 comparison
+on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/hip-fish-1509.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fish-hip-1509-controlled
+  cancel-in-progress: false
+jobs:
+  compare:
+    runs-on: [self-hosted, linux, devlab-dispatch, strix-halo]
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      OLD: 7f425bbf6285418f5e1ded0977bd640ca54c5580
+      MAIN: 6b41917acb86ec7a4a662f581052534c690587f8
+      PR: 601d702aa9a492e387659ebef35605c7470cb028
+      MODEL_REV: 6ce7ba8b319aa35d385a9481d69fc03de14ac72f
+      MODEL_SHA: 4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a
+      OMP_NUM_THREADS: '8'
+      OPENBLAS_NUM_THREADS: '8'
+      MKL_NUM_THREADS: '8'
+    steps:
+      - name: Prepare runner-local environment and verified weights (no Actions cache)
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          mkdir -p results executables inputs
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci"
+          mkdir -p "$cache/models" "$cache/tools"
+          conda="$cache/tools/miniforge3/bin/conda"
+          if [[ ! -x "$conda" ]]; then
+            curl -fLsS --retry 3 --connect-timeout 30 --max-time 1200 \
+              https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh \
+              -o "$cache/tools/miniforge-installer.sh"
+            bash "$cache/tools/miniforge-installer.sh" -b -p "$cache/tools/miniforge3"
+          fi
+          pyenv="$cache/envs/qwen3-tts"
+          if [[ ! -x "$pyenv/bin/python" ]]; then
+            "$conda" create -y -p "$pyenv" python=3.12 pip
+          fi
+          "$conda" run --no-capture-output -p "$pyenv" python -m pip install cmake ninja
+          rocm="${ROCM_PATH:-/opt/rocm}"
+          test -x "$rocm/bin/hipcc"
+          arch=$("$rocm/llvm/bin/amdgpu-arch" | sort -u)
+          test "$arch" = gfx1151
+          model="$cache/models/$MODEL_SHA.gguf"
+          if [[ -f "$model" ]] && echo "$MODEL_SHA  $model" | sha256sum -c - > results/model-cache.log 2>&1; then
+            echo 'Using SHA-verified runner-local model' >> results/model-cache.log
+          else
+            echo 'Downloading/replacing runner-local model; no GitHub cache' >> results/model-cache.log
+            curl -fLsS --retry 3 --connect-timeout 30 --max-time 3600 \
+              "${HF_ENDPOINT:-https://huggingface.co}/audio-cpp/audio.cpp-gguf/resolve/$MODEL_REV/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf" \
+              -o "$model.part"
+            echo "$MODEL_SHA  $model.part" | sha256sum -c - >> results/model-cache.log
+            mv "$model.part" "$model"
+          fi
+          curl -fLsS --retry 3 --connect-timeout 30 --max-time 180 \
+            "https://raw.githubusercontent.com/0xShug0/audio.cpp/$MAIN/assets/resources/b.wav" -o inputs/b.wav
+          echo '32bf74dfb8342ccc8284f47a9e5fe1f41b458a983a00938ed170f76951ce638f  inputs/b.wav' | sha256sum -c - > results/reference-sha256.txt
+          cards=()
+          for dev in /sys/class/drm/card*/device; do
+            [[ "$(basename "$(dirname "$dev")")" =~ ^card[0-9]+$ ]] || continue
+            [[ -r "$dev/vendor" && "$(cat "$dev/vendor")" == 0x1002 && -r "$dev/mem_info_vram_used" ]] || continue
+            cards+=("$dev")
+          done
+          test "${#cards[@]}" = 1
+          test -r "${cards[0]}/mem_info_gtt_used"
+          {
+            echo "CONDA_EXE=$conda"
+            echo "FISH_ENV=$pyenv"
+            echo "FISH_MODEL=$model"
+            echo "ROCM_ROOT=$rocm"
+            echo "HIP_ARCH=$arch"
+            echo "AMD_DEVICE=${cards[0]}"
+            echo "LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          } >> "$GITHUB_ENV"
+          {
+            echo "runner=$RUNNER_NAME"
+            uname -a
+            lscpu
+            free -h
+            df -h . "$cache"
+            "$rocm/bin/hipcc" --version
+            cat "${cards[0]}/mem_info_vram_total" "${cards[0]}/mem_info_gtt_total"
+          } > results/environment.log 2>&1
+      - name: Fetch three pinned revisions and build identical Debug HIP binaries
+        run: |
+          set -euo pipefail
+          mkdir source
+          git -C source init
+          git -C source remote add origin https://github.com/0xShug0/audio.cpp.git
+          git -C source config http.version HTTP/1.1
+          git -C source config remote.origin.promisor true
+          git -C source config remote.origin.partialclonefilter blob:none
+          timeout 600 git -C source fetch --no-tags --depth=1 --filter=blob:none origin "$OLD" "$MAIN" "$PR"
+          git -C source sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/tests/' '!/webui/native/src/'
+          for label in old main pr; do
+            case "$label" in old) ref="$OLD";; main) ref="$MAIN";; pr) ref="$PR";; esac
+            git -C source checkout --detach "$ref"
+            test "$(git -C source rev-parse HEAD)" = "$ref"
+            test -z "$(git -C source status --porcelain --untracked-files=no)"
+            mkdir -p "executables/$label/model_specs"
+            "$CONDA_EXE" run --no-capture-output -p "$FISH_ENV" cmake -S source -B source/build/debug -G Ninja \
+              -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
+              -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
+              -DCMAKE_CXX_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+              -DCMAKE_HIP_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+              -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DGPU_TARGETS="$HIP_ARCH" \
+              -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF \
+              -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF \
+              -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF \
+              -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
+              -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF \
+              -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON -DGGML_HIP_GRAPHS=ON \
+              -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=fish_audio \
+              -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF \
+              -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF \
+              -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \
+              2>&1 | tee "results/$label-configure.log"
+            "$CONDA_EXE" run --no-capture-output -p "$FISH_ENV" cmake --build source/build/debug --target audiocpp_cli --parallel 16 \
+              2>&1 | tee "results/$label-build.log"
+            cp source/build/debug/bin/audiocpp_cli "executables/$label/"
+            cp source/model_specs/fish_audio.json "executables/$label/model_specs/"
+            cp source/build/debug/CMakeCache.txt "results/$label-CMakeCache.txt"
+            echo "$ref" > "results/$label-source.txt"
+            sha256sum "executables/$label/audiocpp_cli" > "results/$label-binary.sha256"
+            ldd "executables/$label/audiocpp_cli" > "results/$label-libraries.log"
+            "$CONDA_EXE" run --no-capture-output -p "$FISH_ENV" "executables/$label/audiocpp_cli" --list-devices --backend hip --log \
+              > "results/$label-devices.log" 2>&1
+          done
+      - name: Create one fixed long request and same-session warmup
+        run: |
+          "$CONDA_EXE" run --no-capture-output -p "$FISH_ENV" python - <<'PY'
+          import json, pathlib
+          text = 'A good recording begins with a quiet room. Before you choose a microphone, listen to the space around you. You may hear a fan above the desk, traffic outside the window, or footsteps coming from the floor above. These sounds can seem small during a conversation, but they become much easier to notice when the recording is played through headphones. Close the window if you can, move away from the fan, and place a soft blanket over any hard surface near the microphone. When the room is ready, think about the distance between your mouth and the microphone. Sitting too far away can make your voice sound thin and distant. Sitting too close may create loud bursts of air when you say certain words. A comfortable position is usually better than a position that makes you hold your head still. Keep your shoulders relaxed, take a normal breath, and read a few sentences at the volume you expect to use throughout the recording. Now listen to that short sample. Do not judge it only by how loud it sounds. Pay'
+          request = {'text': text, 'voice_ref': str(pathlib.Path('inputs/b.wav').resolve()),
+                     'reference_text': 'Some call me nature. Others call me Mother Nature.',
+                     'options': {'seed': 7, 'text_chunk_size': 600, 'max_tokens': 1600}}
+          pathlib.Path('inputs/sequence.json').write_text(json.dumps({'requests': [dict(request, id='warmup'), dict(request, id='measured')]}))
+          pathlib.Path('results/request.json').write_text(json.dumps(request, indent=2))
+          PY
+          sha256sum inputs/sequence.json > results/request-sha256.txt
+      - name: Serial warm A-B-C and C-B-A measurements on this runner
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          for run in old-1 main-1 pr-1 pr-2 main-2 old-2; do
+            label="${run%-*}"
+            mkdir -p "results/$run"
+            sleep 20
+            {
+              date -u +%FT%TZ
+              free -h
+              cat "$AMD_DEVICE/mem_info_vram_used" "$AMD_DEVICE/mem_info_gtt_used"
+              if [[ -r "$AMD_DEVICE/gpu_busy_percent" ]]; then cat "$AMD_DEVICE/gpu_busy_percent"; fi
+              for f in "$AMD_DEVICE"/hwmon/hwmon*/temp1_input "$AMD_DEVICE/pp_dpm_sclk"; do
+                if [[ -r "$f" ]]; then printf '%s\n' "$f"; cat "$f"; fi
+              done
+            } > "results/$run/environment-before.log"
+            printf 'timestamp_ns,vram_bytes,gtt_bytes\n' > "results/$run/memory.csv"
+            (
+              while true; do
+                printf '%s,%s,%s\n' "$(date +%s%N)" "$(cat "$AMD_DEVICE/mem_info_vram_used")" "$(cat "$AMD_DEVICE/mem_info_gtt_used")"
+                sleep 0.025
+              done
+            ) >> "results/$run/memory.csv" & sampler=$!
+            rc=0
+            /usr/bin/time -v timeout 1200 "$CONDA_EXE" run --no-capture-output -p "$FISH_ENV" \
+              "$PWD/executables/$label/audiocpp_cli" --task clon --family fish_audio --mode offline \
+              --backend hip --threads 8 --model "$FISH_MODEL" \
+              --model-spec-override "$PWD/executables/$label/model_specs/fish_audio.json" \
+              --request-sequence "$PWD/inputs/sequence.json" --out-dir "$PWD/results/$run/audio" \
+              --batch-manifest-out "$PWD/results/$run/manifest.json" --log \
+              > "results/$run/cli.log" 2>&1 || rc=$?
+            kill "$sampler"
+            wait "$sampler" 2>/dev/null || true
+            echo "$rc" > "results/$run/exit-code.txt"
+            if [[ "$rc" != 0 ]]; then tail -100 "results/$run/cli.log"; exit "$rc"; fi
+            "$CONDA_EXE" run --no-capture-output -p "$FISH_ENV" python - "$run" <<'PY'
+          import csv, hashlib, json, pathlib, re, sys, wave
+          p = pathlib.Path('results') / sys.argv[1]
+          log = (p / 'cli.log').read_text()
+          times = [float(x) for x in re.findall(r'\] session.wall_ms ([0-9.]+)', log)]
+          assert len(times) == 2, times
+          with wave.open(str(p / 'audio/measured.wav')) as wav:
+              duration = wav.getnframes() / wav.getframerate()
+          assert duration >= 20, duration
+          rows = list(csv.DictReader((p / 'memory.csv').open()))
+          result = {'run': sys.argv[1], 'warmup_wall_ms': times[0], 'measured_wall_ms': times[1],
+                    'audio_seconds': duration, 'RTF': times[1] / (duration * 1000),
+                    'peak_vram_bytes': max(int(r['vram_bytes']) for r in rows),
+                    'peak_gtt_bytes': max(int(r['gtt_bytes']) for r in rows),
+                    'memory_samples': len(rows),
+                    'wave_sha256': hashlib.sha256((p / 'audio/measured.wav').read_bytes()).hexdigest(),
+                    'generated_frames': [int(n) for n in re.findall(r'\] fish_audio.generated.frames (\d+)', log)],
+                    'seeds': re.findall(r'\] fish_audio.sampler.seed (\d+)', log)}
+          assert result['seeds'] and set(result['seeds']) == {'7'}, result['seeds']
+          (p / 'result.json').write_text(json.dumps(result, indent=2))
+          print(json.dumps(result), flush=True)
+          PY
+          done
+      - name: Summarize measured requests, excluding every warmup
+        run: |
+          "$CONDA_EXE" run --no-capture-output -p "$FISH_ENV" python - <<'PY'
+          import json, pathlib, statistics, os
+          root = pathlib.Path('results')
+          rows = [json.loads((root / n / 'result.json').read_text()) for n in ['old-1','main-1','pr-1','pr-2','main-2','old-2']]
+          summary = {'order': [r['run'] for r in rows], 'runs': rows, 'profiles': {}}
+          lines = ['| Version | Median warm RTF | Peak device VRAM MiB | Peak GTT MiB |', '|---|---:|---:|---:|']
+          for label in ['old','main','pr']:
+              selected = [r for r in rows if r['run'].startswith(label + '-')]
+              s = {'median_RTF': statistics.median(r['RTF'] for r in selected),
+                   'peak_vram_MiB': max(r['peak_vram_bytes'] for r in selected) / 2**20,
+                   'peak_gtt_MiB': max(r['peak_gtt_bytes'] for r in selected) / 2**20}
+              summary['profiles'][label] = s
+              lines.append(f"| {label} | {s['median_RTF']:.6f} | {s['peak_vram_MiB']:.1f} | {s['peak_gtt_MiB']:.1f} |")
+          (root / 'summary.json').write_text(json.dumps(summary, indent=2))
+          (root / 'summary.md').write_text('\n'.join(lines) + '\n\nOne runner, identical Debug/HIP settings, warmup before each measured request, forward/reverse order, no concurrent inference. VRAM/GTT peaks include process setup and warmup. Strix Halo uses shared system memory; these are AMD device counters, not CUDA dedicated-VRAM equivalents.\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f: f.write((root / 'summary.md').read_text())
+          PY
+      - name: Upload logs, outputs and measurement evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fish-hip-1509-${{ github.run_id }}
+          path: results/
+          retention-days: 3
+          compression-level: 0
