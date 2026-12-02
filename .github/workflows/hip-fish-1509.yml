@@ -100,7 +100,7 @@ jobs:
           git -C source config remote.origin.promisor true
           git -C source config remote.origin.partialclonefilter blob:none
           timeout 600 git -C source fetch --no-tags --depth=1 --filter=blob:none origin "$OLD" "$MAIN" "$PR"
-          git -C source sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/tests/' '!/webui/native/src/'
+          git -C source sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/webui/native/src/'
           for label in old main pr; do
             case "$label" in old) ref="$OLD";; main) ref="$MAIN";; pr) ref="$PR";; esac
             git -C source checkout --detach "$ref"
