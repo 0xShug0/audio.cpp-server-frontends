@@ -38,10 +38,12 @@ jobs:
         \nif [[ ! -x \"$conda\" ]]; then\n  curl -fLsS --retry 3 https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh\
         \ -o \"$work/miniforge.sh\"\n  bash \"$work/miniforge.sh\" -b -p \"$tools/miniforge3\"\nfi\npyenv=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/envs/qwen3-tts\"\
         \nif [[ ! -x \"$pyenv/bin/python\" ]]; then \"$conda\" create -y -p \"$pyenv\" python=3.12 pip; fi\n\"$conda\"\
-        \ run --no-capture-output -p \"$pyenv\" python -m pip install cmake ninja\nif ! command -v espeak-ng >/dev/null;\
-        \ then sudo -n apt-get update; sudo -n apt-get install -y espeak-ng libespeak-ng1; fi\nrocm=\"${ROCM_PATH:-/opt/rocm}\"\
+        \ run --no-capture-output -p \"$pyenv\" python -m pip install cmake ninja espeakng-loader==0.2.4\nespeak_dir=$(\"\
+        $pyenv/bin/python\" -c 'import espeakng_loader,pathlib; print(pathlib.Path(espeakng_loader.get_library_path()).parent)')\n\
+        test -f \"$espeak_dir/libespeak-ng.so\"\ntest -f \"$espeak_dir/espeak-ng-data/phontab\"\nrocm=\"${ROCM_PATH:-/opt/rocm}\"\
         \narch=$(\"$rocm/llvm/bin/amdgpu-arch\" | sort -u)\ntest \"$arch\" = gfx1151\n{\n echo \"CONDA_EXE=$conda\"\
-        \n echo \"YING_ENV=$pyenv\"\n echo \"ROCM_ROOT=$rocm\"\n echo \"HIP_ARCH=$arch\"\n echo \"LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\
+        \n echo \"YING_ENV=$pyenv\"\n echo \"ROCM_ROOT=$rocm\"\n echo \"HIP_ARCH=$arch\"\n echo \"ESPEAK_DATA_PATH=$espeak_dir\"\
+        \n echo \"LD_LIBRARY_PATH=$espeak_dir:$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\
         \n} >> \"$GITHUB_ENV\"\n{ uname -a; \"$rocm/bin/hipcc\" --version; lscpu; } > \"$work/results/environment.log\"\
         \ 2>&1\ncurl -fLsS --retry 3 --max-time 1800 \"https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/$MODEL_REV/YingMusic-Singer-Plus-GGUF/yingmusic-singer-plus-f16.gguf\"\
         \ -o \"$work/model.gguf\"\necho \"$MODEL_SHA  $work/model.gguf\" | sha256sum -c - | tee \"$work/results/model-sha256.log\"\
