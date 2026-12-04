@@ -1,0 +1,100 @@
+name: YingMusic HIP two-request validation
+'on':
+  workflow_dispatch: {}
+  push:
+    branches:
+    - hip-test
+    paths:
+    - .github/workflows/hip-yingmusic.yml
+permissions:
+  contents: read
+concurrency:
+  group: yingmusic-hip-two-requests
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on:
+    - self-hosted
+    - linux
+    - devlab-dispatch
+    - strix-halo
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      SOURCE: 5f37a671da2ba77b545309dfa171a9c0b94e2834
+      MODEL_REV: 8bf1a38f073c1c544c559ebff93bffdae94ce81b
+      MODEL_SHA: 4caaa0018f50ce06a25dd0f7133e9691a0fedff9e826ed2cb1b03e96f875a99e
+      UPSTREAM: baa409c2e7e5e775f09b4e92a220808f4827d2cc
+      OMP_NUM_THREADS: '8'
+      OPENBLAS_NUM_THREADS: '8'
+    steps:
+    - name: Prepare fresh weights and official English/Chinese inputs
+      run: "set -euo pipefail\nulimit -c 0\nwork=\"$RUNNER_TEMP/yingmusic-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\"\n\
+        mkdir -p \"$work/results\" \"$work/inputs\" \"$work/output\"\necho \"YING_WORK=$work\" >> \"$GITHUB_ENV\"\
+        \ntools=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/tools\"\nmkdir -p \"$tools\"\nconda=\"$tools/miniforge3/bin/conda\"\
+        \nif [[ ! -x \"$conda\" ]]; then\n  curl -fLsS --retry 3 https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh\
+        \ -o \"$work/miniforge.sh\"\n  bash \"$work/miniforge.sh\" -b -p \"$tools/miniforge3\"\nfi\npyenv=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/envs/qwen3-tts\"\
+        \nif [[ ! -x \"$pyenv/bin/python\" ]]; then \"$conda\" create -y -p \"$pyenv\" python=3.12 pip; fi\n\"$conda\"\
+        \ run --no-capture-output -p \"$pyenv\" python -m pip install cmake ninja\nif ! command -v espeak-ng >/dev/null;\
+        \ then sudo -n apt-get update; sudo -n apt-get install -y espeak-ng libespeak-ng1; fi\nrocm=\"${ROCM_PATH:-/opt/rocm}\"\
+        \narch=$(\"$rocm/llvm/bin/amdgpu-arch\" | sort -u)\ntest \"$arch\" = gfx1151\n{\n echo \"CONDA_EXE=$conda\"\
+        \n echo \"YING_ENV=$pyenv\"\n echo \"ROCM_ROOT=$rocm\"\n echo \"HIP_ARCH=$arch\"\n echo \"LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\
+        \n} >> \"$GITHUB_ENV\"\n{ uname -a; \"$rocm/bin/hipcc\" --version; lscpu; } > \"$work/results/environment.log\"\
+        \ 2>&1\ncurl -fLsS --retry 3 --max-time 1800 \"https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/$MODEL_REV/YingMusic-Singer-Plus-GGUF/yingmusic-singer-plus-f16.gguf\"\
+        \ -o \"$work/model.gguf\"\necho \"$MODEL_SHA  $work/model.gguf\" | sha256sum -c - | tee \"$work/results/model-sha256.log\"\
+        \nfor item in lyric_edit/SingEdit_EN_01.wav melody_control/melody_control_ZH_01_melody.wav melody_control/melody_control_ZH_01_timbre.wav;\
+        \ do\n curl -fLsS --retry 3 \"https://raw.githubusercontent.com/ASLP-lab/YingMusic-Singer-Plus/$UPSTREAM/examples/hf_space/$item\"\
+        \ -o \"$work/inputs/$(basename \"$item\")\"\ndone\nsha256sum \"$work\"/inputs/*.wav > \"$work/results/input-sha256.log\"\
+        \n"
+    - name: Build pinned model port with HIP in Debug without source or GitHub cache
+      run: "set -euo pipefail\ncd \"$YING_WORK\"\ngit init source\ngit -C source remote add origin https://github.com/0xShug0/audio.cpp.git\n\
+        git -C source -c http.version=HTTP/1.1 fetch --no-tags --depth=1 --filter=blob:none origin \"$SOURCE\"\n\
+        git -C source sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/webui/native/src/'\ngit -C source\
+        \ checkout --detach FETCH_HEAD\ntest \"$(git -C source rev-parse HEAD)\" = \"$SOURCE\"\ngit -C source rev-parse\
+        \ HEAD > results/source.txt\ngit -C source diff > results/source.patch\n\"$CONDA_EXE\" run --no-capture-output\
+        \ -p \"$YING_ENV\" cmake -S source -B source/build/debug -G Ninja \\\n -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17\
+        \ \\\n -DCMAKE_C_COMPILER=\"$ROCM_ROOT/llvm/bin/clang\" -DCMAKE_CXX_COMPILER=\"$ROCM_ROOT/llvm/bin/clang++\"\
+        \ \\\n -DCMAKE_HIP_COMPILER=\"$ROCM_ROOT/llvm/bin/clang++\" -DCMAKE_PREFIX_PATH=\"$ROCM_ROOT\" -DGPU_TARGETS=\"\
+        $HIP_ARCH\" \\\n -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF \\\n\
+        \ -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \\\
+        \n -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON \\\n -DGGML_HIP_GRAPHS=ON\
+        \ -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yingmusic_singer_plus \\\n -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF\
+        \ -DENGINE_BUILD_MODEL_TESTS=OFF \\\n -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF\
+        \ -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \\\n 2>&1 | tee results/configure.log\n\"$CONDA_EXE\" run --no-capture-output\
+        \ -p \"$YING_ENV\" cmake --build source/build/debug --target audiocpp_cli --parallel 16 2>&1 | tee results/build.log\n\
+        cp source/build/debug/CMakeCache.txt results/\nsha256sum source/build/debug/bin/audiocpp_cli > results/binary-sha256.txt\n"
+    - name: Run exactly two requests and validate WAV outputs
+      run: "set -euo pipefail\ncat > \"$YING_WORK/requests.py\" <<'PYREQ'\nimport os,json,pathlib\nw=pathlib.Path(os.environ['YING_WORK'])\n\
+        cases=[('english-lyric-edit','SingEdit_EN_01.wav','SingEdit_EN_01.wav','can you tell my heart is speaking|my\
+        \ eyes will give you clues','can you spot the moon is grinning|my lips will show you hints'),('chinese-melody-control','melody_control_ZH_01_melody.wav','melody_control_ZH_01_timbre.wav','人和人的沟通|有时候没有用','此刻记忆中的点滴啊|能否再次被珍藏')]\n\
+        rows=[{'id':name,'audio':str(w/'inputs'/melody),'voice_ref':str(w/'inputs'/ref),'text':text,'options':{'reference_text':reftext,'seed':666,'num_inference_steps':32,'guidance_scale':3}}\
+        \ for name,melody,ref,reftext,text in cases]\n(w/'results/requests.json').write_text(json.dumps({'requests':rows},ensure_ascii=False,indent=2))\n\
+        \nPYREQ\n\"$CONDA_EXE\" run --no-capture-output -p \"$YING_ENV\" python \"$YING_WORK/requests.py\"\n\"$CONDA_EXE\"\
+        \ run --no-capture-output -p \"$YING_ENV\" \"$YING_WORK/source/build/debug/bin/audiocpp_cli\"  --family\
+        \ yingmusic_singer_plus --task gen --model \"$YING_WORK/model.gguf\" --backend hip --threads 8  --request-sequence\
+        \ \"$YING_WORK/results/requests.json\" --out-dir \"$YING_WORK/output\" --log  2>&1 | tee \"$YING_WORK/results/inference.log\"\
+        \ncat > \"$YING_WORK/validate.py\" <<'PYVALID'\nimport os,json,wave,array,math,pathlib\nw=pathlib.Path(os.environ['YING_WORK']);result=[]\n\
+        for name,expected in [('english-lyric-edit',8.53),('chinese-melody-control',6.67)]:\n p=w/'output'/(name+'.wav')\n\
+        \ with wave.open(str(p)) as f:\n  assert f.getsampwidth()==2 and f.getnchannels()==2 and f.getframerate()==44100\n\
+        \  rate=f.getframerate();channels=f.getnchannels();frames=f.getnframes();samples=array.array('h',f.readframes(frames))\n\
+        \ duration=frames/rate;rms=math.sqrt(sum(float(x)*x for x in samples)/len(samples))/32768;peak=max(abs(x)\
+        \ for x in samples)/32768\n assert abs(duration-expected)<0.2,(name,duration)\n assert rms>0.0001 and 0<peak<=1,(name,rms,peak)\n\
+        \ result.append({'case':name,'duration_seconds':duration,'sample_rate':rate,'channels':channels,'rms':rms,'peak':peak,'valid_wav':True})\n\
+        log=(w/'results/inference.log').read_text(errors='replace')\nassert log.count('session.wall_ms')==2,'Expected\
+        \ exactly two completed requests'\n(w/'results/output-validation.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))\n\
+        with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('Two HIP requests, no warm-up. WAV structure,\
+        \ duration and non-silent signal checks passed. Audio artifacts attached for listening.\\n\\n```json\\n'+json.dumps(result,indent=2)+'\\\
+        n```\\n')\n\nPYVALID\n\"$CONDA_EXE\" run --no-capture-output -p \"$YING_ENV\" python \"$YING_WORK/validate.py\"\
+        \ | tee \"$YING_WORK/results/output-validation.log\"\n"
+    - name: Upload logs and two generated WAVs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: yingmusic-hip-${{ github.run_id }}
+        path: '${{ env.YING_WORK }}/results/
+
+          ${{ env.YING_WORK }}/output/'
+        retention-days: 7
