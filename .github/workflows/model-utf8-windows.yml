@@ -1,0 +1,75 @@
+name: Validate model UTF-8 on AMD Windows
+on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/model-utf8-windows.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  msvc-cpu:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: '6285c6df14ceb3ec4221c2e8a2e457a8814cc776'
+          path: source
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Apply exact local patch and record source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results | Out-Null
+          $actual = git -C source rev-parse HEAD
+          if ($actual -ne '6285c6df14ceb3ec4221c2e8a2e457a8814cc776') { throw 'Unexpected source revision' }
+          $actual | Set-Content results/source.txt
+          [IO.File]::WriteAllBytes("$PWD/results/change.patch", [Convert]::FromBase64String('ZGlmZiAtLWdpdCBhL0NNYWtlTGlzdHMudHh0IGIvQ01ha2VMaXN0cy50eHQKaW5kZXggZTlmN2JjNDc1Li5hODhjYjM4NDIgMTAwNjQ0Ci0tLSBhL0NNYWtlTGlzdHMudHh0CisrKyBiL0NNYWtlTGlzdHMudHh0CkBAIC0xODg4LDYgKzE4ODgsOSBAQCBhdWRpb2NwcF9hZGRfbW9kZWwoeWluZ211c2ljX3Npbmdlcl9wbHVzCiAgICAgSU5DTFVERVMgZW5naW5lL21vZGVscy95aW5nbXVzaWNfc2luZ2VyX3BsdXMvc2Vzc2lvbi5oCiAgICAgTE9BREVSUyBlbmdpbmU6Om1vZGVsczo6eWluZ211c2ljX3Npbmdlcl9wbHVzOjptYWtlX3lpbmdtdXNpY19zaW5nZXJfcGx1c19sb2FkZXIKICkKK2lmIChNU1ZDKQorICAgIHRhcmdldF9jb21waWxlX29wdGlvbnMoZW5naW5lX21vZGVsX3lpbmdtdXNpY19zaW5nZXJfcGx1cyBQUklWQVRFIC91dGYtOCkKK2VuZGlmKCkKIAogYXVkaW9jcHBfYWRkX21vZGVsKGZvdW5kYXRpb25fMQogICAgIFNPVVJDRVMgc3JjL21vZGVscy9mb3VuZGF0aW9uXzEvYXNzZXRzLmNwcCBzcmMvbW9kZWxzL2ZvdW5kYXRpb25fMS9waXBlbGluZS5jcHAgc3JjL21vZGVscy9mb3VuZGF0aW9uXzEvc2Vzc2lvbi5jcHAKQEAgLTI1MTIsNiArMjUxNSwxMCBAQCBhdWRpb2NwcF9hZGRfbW9kZWwobGlicmFfdHRzCiAgICAgICAgIGVuZ2luZTo6Y29tbXVuaXR5X21vZGVsczo6bGlicmFfdHRzOjptYWtlX2xpYnJhX3R0c19sb2FkZXIKICAgICBPQkpFQ1RfTElCUkFSSUVTIHV0Zjhwcm9jX3ZlbmRvcikKIAoraWYgKE1TVkMpCisgICAgdGFyZ2V0X2NvbXBpbGVfb3B0aW9ucyhlbmdpbmVfbW9kZWxfbGlicmFfdHRzIFBSSVZBVEUgL3V0Zi04KQorZW5kaWYoKQorCiBhdWRpb2NwcF9hZGRfbW9kZWwocXdlbjNfdHRzCiAgICAgU09VUkNFUwogICAgICAgICBzcmMvbW9kZWxzL3F3ZW4zX3R0cy9hc3NldHMuY3BwCg=='))
+          git -C source apply --check "$PWD/results/change.patch"
+          if ($LASTEXITCODE -ne 0) { throw 'Patch check failed' }
+          git -C source apply "$PWD/results/change.patch"
+          if ($LASTEXITCODE -ne 0) { throw 'Patch application failed' }
+          git -C source diff | Out-File results/source.diff
+          Get-CimInstance Win32_Processor | Select-Object Name | Out-String | Out-File results/environment.log
+          cl 2>&1 | Out-File results/compiler.log
+      - name: Configure CPU Debug model targets
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S source -B source/build/debug -G Ninja `
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON `
+            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_VULKAN=OFF `
+            -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_NATIVE=OFF `
+            -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF `
+            -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=yingmusic_singer_plus;libra_tts' `
+            -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF `
+            -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF -DAUDIOCPP_STATIC_ESPEAK=OFF `
+            2>&1 | Tee-Object results/configure.log
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+      - name: Verify UTF-8 compiler flags
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $entries = Get-Content source/build/debug/compile_commands.json -Raw | ConvertFrom-Json
+          foreach ($family in @('yingmusic_singer_plus','libra_tts')) {
+            $selected = @($entries | Where-Object { $_.command -match "engine_model_$family[.]dir" })
+            if ($selected.Count -eq 0) { throw "No compile commands for $family" }
+            foreach ($entry in $selected) {
+              if ($entry.command -notmatch '/utf-8') { throw "Missing UTF-8 flag: $($entry.file)" }
+              "$($entry.file): /utf-8" | Tee-Object -Append results/flags.log
+            }
+          }
+      - name: Build both model targets with MSVC
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build source/build/debug --target engine_model_yingmusic_singer_plus engine_model_libra_tts --parallel 12 `
+            2>&1 | Tee-Object results/build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Model compilation failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-utf8-windows-results
+          path: results/
+          retention-days: 7
