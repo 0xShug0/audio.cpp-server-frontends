@@ -1,13 +1,13 @@
-name: Cohere native flash HIP A B
+name: Opt-in attention padding A B
 'on':
   workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
-  group: cohere-flash-hip
+  group: attention-pad-ab
   cancel-in-progress: false
 jobs:
-  validate:
+  hip:
     runs-on:
     - self-hosted
     - linux
@@ -19,20 +19,20 @@ jobs:
         shell: bash
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
-      SOURCE: 036dfe647680211faefb1c51e51488197885c3b3
+      SOURCE: 6ba75f527226ccff31ba56ebf3e581637ba6d144
       OMP_NUM_THREADS: '8'
       OPENBLAS_NUM_THREADS: '8'
     steps:
-    - name: Prepare conda environment and SHA-verified runner-local weights
-      run: "set -euo pipefail\nulimit -c 0\nwork=\"$RUNNER_TEMP/cohere-flash-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\"\nmkdir -p\
-        \ \"$work/results\" \"$work/inputs\" \"$work/output\"\necho \"COHERE_WORK=$work\" >> \"$GITHUB_ENV\"\ntools=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/tools\"\
-        \nmkdir -p \"$tools\"\nconda=\"$tools/miniforge3/bin/conda\"\nif [[ ! -x \"$conda\" ]]; then\n  curl -fLsS --retry\
-        \ 3 https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh -o \"$work/miniforge.sh\"\
-        \n  bash \"$work/miniforge.sh\" -b -p \"$tools/miniforge3\"\nfi\npyenv=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/envs/qwen3-tts\"\
+    - name: Prepare conda, pinned weights and inputs without GitHub cache
+      run: "set -euo pipefail\nulimit -c 0\nwork=\"$RUNNER_TEMP/attention-pad-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\"\nmkdir\
+        \ -p \"$work/results\" \"$work/inputs\" \"$work/output\"\necho \"COHERE_WORK=$work\" >> \"$GITHUB_ENV\"\ntools=\"\
+        ${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/tools\"\nmkdir -p \"$tools\"\nconda=\"$tools/miniforge3/bin/conda\"\n\
+        if [[ ! -x \"$conda\" ]]; then\n  curl -fLsS --retry 3 https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh\
+        \ -o \"$work/miniforge.sh\"\n  bash \"$work/miniforge.sh\" -b -p \"$tools/miniforge3\"\nfi\npyenv=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/envs/qwen3-tts\"\
         \nif [[ ! -x \"$pyenv/bin/python\" ]]; then \"$conda\" create -y -p \"$pyenv\" python=3.12 pip; fi\n\"$conda\" run\
-        \ --no-capture-output -p \"$pyenv\" python -m pip install cmake ninja\nrocm=\"${ROCM_PATH:-/opt/rocm}\"\narch=$(\"\
-        $rocm/llvm/bin/amdgpu-arch\" | sort -u)\ntest \"$arch\" = gfx1151\n{\n echo \"CONDA_EXE=$conda\"\n echo \"COHERE_ENV=$pyenv\"\
-        \n echo \"ROCM_ROOT=$rocm\"\n echo \"HIP_ARCH=$arch\"\n echo \"LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\
+        \ --no-capture-output -p \"$pyenv\" python -m pip install cmake ninja numpy safetensors\nrocm=\"${ROCM_PATH:-/opt/rocm}\"\
+        \narch=$(\"$rocm/llvm/bin/amdgpu-arch\" | sort -u)\ntest \"$arch\" = gfx1151\n{\n echo \"CONDA_EXE=$conda\"\n echo\
+        \ \"COHERE_ENV=$pyenv\"\n echo \"ROCM_ROOT=$rocm\"\n echo \"HIP_ARCH=$arch\"\n echo \"LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\
         \n} >> \"$GITHUB_ENV\"\n{ uname -a; \"$rocm/bin/hipcc\" --version; lscpu; } > \"$work/results/environment.log\" 2>&1\n\
         cache=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/models\"\nmkdir -p \"$cache\"\nif ! echo '1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb\
         \  '\"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\" | sha256sum -c - >/dev/null 2>&1;\
@@ -40,12 +40,7 @@ jobs:
         \ -o \"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\"\nfi\necho '1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb\
         \  '\"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\" | sha256sum -c - | tee -a \"\
         $work/results/model-sha256.log\"\nln -s \"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\"\
-        \ \"$work/nano.gguf\"\nif ! echo 'b9b4800d940dfb848d4f5fcdf92e40c41f77b1b95c1397f88b0d902a2a1fce4c  '\"$cache/b9b4800d940dfb848d4f5fcdf92e40c41f77b1b95c1397f88b0d902a2a1fce4c.gguf\"\
-        \ | sha256sum -c - >/dev/null 2>&1; then\n curl -fLsS --retry 3 --max-time 1800 'https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/e6b3a235765c7ded60d53f3bd40429cec9157c31/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf'\
-        \ -o \"$cache/b9b4800d940dfb848d4f5fcdf92e40c41f77b1b95c1397f88b0d902a2a1fce4c.gguf\"\nfi\necho 'b9b4800d940dfb848d4f5fcdf92e40c41f77b1b95c1397f88b0d902a2a1fce4c\
-        \  '\"$cache/b9b4800d940dfb848d4f5fcdf92e40c41f77b1b95c1397f88b0d902a2a1fce4c.gguf\" | sha256sum -c - | tee -a \"\
-        $work/results/model-sha256.log\"\nln -s \"$cache/b9b4800d940dfb848d4f5fcdf92e40c41f77b1b95c1397f88b0d902a2a1fce4c.gguf\"\
-        \ \"$work/full.gguf\"\ncurl -fLsS --retry 3 'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/tests/audio/en_us-1852__row_000300.wav'\
+        \ \"$work/nano.gguf\"\ncurl -fLsS --retry 3 'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/tests/audio/en_us-1852__row_000300.wav'\
         \ -o \"$work/inputs/en_us-1852__row_000300.wav\"\necho 'f9dbd1282c3e26246abb4b1e90c617fbfb2505561081b5acc872a2d698aa2039\
         \  '\"$work/inputs/en_us-1852__row_000300.wav\" | sha256sum -c -\ncurl -fLsS --retry 3 'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/tests/audio/en_us-1671__row_000110.wav'\
         \ -o \"$work/inputs/en_us-1671__row_000110.wav\"\necho '5463a41f2bee3e2283d053153f07f411d9c81f6c80528781a53027400e180afb\
@@ -55,98 +50,393 @@ jobs:
         \ f:\n  current=(f.getnchannels(),f.getsampwidth(),f.getframerate())\n  assert current==(1,2,16000),current\n  params=current;data.append(f.readframes(f.getnframes()))\n\
         with wave.open(str(w/'inputs/input.wav'),'wb') as f:\n f.setnchannels(1);f.setsampwidth(2);f.setframerate(16000);f.writeframes(b''.join(data))\n\
         (w/'results/requests.json').write_text(json.dumps([{'id':i,'audio':str(w/'inputs/input.wav'),'options':{'language':'en'}}\
-        \ for i in ['warmup','measured']]))\nPYINPUT\n"
-    - name: Build pinned baseline Debug HIP CLI
+        \ for i in ['warmup','measured']]))\nPYINPUT\n\nmkdir -p \"$work/v4-source\"\nfor file in config.json e2e_tokenizer.model\
+        \ raw_tokenizer.model model.safetensors; do\n curl -fLsS --retry 3 --max-time 1800 \"https://huggingface.co/ai-sage/GigaAM-v4/resolve/9fe3ebf50c9e0cce5eed60d546938632238b6a96/$file\"\
+        \ -o \"$work/v4-source/$file\"\ndone\ncurl -fLsS --retry 3 \"https://raw.githubusercontent.com/0xShug0/audio.cpp/6ba75f527226ccff31ba56ebf3e581637ba6d144/assets/resources/sample_16k.wav\"\
+        \ -o \"$work/inputs/gigaam.wav\"\n\"$conda\" run --no-capture-output -p \"$pyenv\" python - <<'PYGIGA'\nimport json,os,pathlib,hashlib\n\
+        w=pathlib.Path(os.environ['COHERE_WORK'])\nassert hashlib.sha256((w/'v4-source/model.safetensors').read_bytes()).hexdigest()=='2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a'\n\
+        (w/'results/gigaam-requests.json').write_text(json.dumps([{'id':i,'audio':str(w/'inputs/gigaam.wav'),'options':{'language':'en'}}\
+        \ for i in ['warmup','measured']]))\nPYGIGA\n"
+    - name: Build pinned baseline Debug CLI and converter
       run: "set -euo pipefail\ncd \"$COHERE_WORK\"\ngit init source\ngit -C source remote add origin https://github.com/0xShug0/audio.cpp.git\n\
         git -C source -c http.version=HTTP/1.1 fetch --no-tags --depth=1 --filter=blob:none origin \"$SOURCE\"\ngit -C source\
         \ sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/webui/native/src/'\ngit -C source checkout --detach\
         \ FETCH_HEAD\ntest \"$(git -C source rev-parse HEAD)\" = \"$SOURCE\"\ngit -C source rev-parse HEAD > results/source.txt\n\
-        echo 'LS0tIGEvc3JjL21vZGVscy9jb2hlcmVfYXNyX3YyL3BpcGVsaW5lLmNwcAorKysgYi9zcmMvbW9kZWxzL2NvaGVyZV9hc3JfdjIvcGlwZWxpbmUuY3BwCkBAIC0xODQsNiArMTg0LDE1IEBACiAgICAgICAgIGdnbWxfYnVpbGRfZm9yd2FyZF9leHBhbmQob3duZXIuZ3JhcGgoZGVjb2RlKSwgbG9naXRzLnRlbnNvcik7CiAgICAgICAgIGZvciAoYXV0byBpbnB1dCA6IHtmZWF0dXJlcywgZW5jb2Rlcl9wb3NpdGlvbnMsIGVuY29kZXJfbWFzaywgdG9rZW4sIHBvc2l0aW9uLCBzbG90LCBjYXVzYWxfbWFzaywgY3Jvc3NfbWFza30pIGdnbWxfc2V0X2lucHV0KGlucHV0LnRlbnNvcik7CiAgICAgICAgIGZvciAoYXV0byBpbnB1dCA6IGtlZXApIGdnbWxfc2V0X2lucHV0KGlucHV0LnRlbnNvcik7CisgICAgICAgIGlmIChkZWJ1Zzo6dHJhY2VfbG9nX2VuYWJsZWQoKSkgeworICAgICAgICAgICAgZm9yIChhdXRvIGlkIDoge2NvcmU6OlByZXBhcmVkR3JhcGg6OkdyYXBoSWR7MH0sIGRlY29kZX0pIHsKKyAgICAgICAgICAgICAgICBpbnQ2NF90IGNvdW50ID0gMDsKKyAgICAgICAgICAgICAgICBhdXRvICogZ3JhcGggPSBvd25lci5ncmFwaChpZCk7CisgICAgICAgICAgICAgICAgZm9yIChpbnQgaSA9IDA7IGkgPCBnZ21sX2dyYXBoX25fbm9kZXMoZ3JhcGgpOyArK2kpCisgICAgICAgICAgICAgICAgICAgIGNvdW50ICs9IGdnbWxfZ3JhcGhfbm9kZShncmFwaCwgaSktPm9wID09IEdHTUxfT1BfRkxBU0hfQVRUTl9FWFQ7CisgICAgICAgICAgICAgICAgZGVidWc6OnRyYWNlX2xvZ19zY2FsYXIoaWQgPT0gZGVjb2RlID8gImNvaGVyZV9hc3JfdjIuZGVjb2Rlci5mbGFzaF9ub2RlcyIgOiAiY29oZXJlX2Fzcl92Mi5lbmNvZGVyLmZsYXNoX25vZGVzIiwgY291bnQpOworICAgICAgICAgICAgfQorICAgICAgICB9CiAgICAgICAgIG93bmVyLmFsbG9jYXRlKCk7CiAgICAgICAgIGRlYnVnOjp0aW1pbmdfbG9nX3NjYWxhcigiY29oZXJlX2Fzcl92Mi5ncmFwaC53b3Jrc3BhY2VfbWIiLCBvd25lci53b3Jrc3BhY2VfYnl0ZXMoKSAvIDEwNDg1NzYuMCk7CiAgICAgICAgIGRlYnVnOjp0aW1pbmdfbG9nX3NjYWxhcigiY29oZXJlX2Fzcl92Mi5ncmFwaC5wZXJzaXN0ZW50X21iIiwgb3duZXIucGVyc2lzdGVudF9ieXRlcygpIC8gMTA0ODU3Ni4wKTsK'\
-        \ | base64 -d > results/diagnostics.patch\ngit -C source apply ../results/diagnostics.patch\ngit -C source diff >\
-        \ results/source.patch\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" cmake -S source -B source/build/debug\
-        \ -G Ninja \\\n -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \\\n -DCMAKE_C_COMPILER=\"$ROCM_ROOT/llvm/bin/clang\"\
-        \ -DCMAKE_CXX_COMPILER=\"$ROCM_ROOT/llvm/bin/clang++\" \\\n -DCMAKE_HIP_COMPILER=\"$ROCM_ROOT/llvm/bin/clang++\" -DCMAKE_PREFIX_PATH=\"\
-        $ROCM_ROOT\" -DGPU_TARGETS=\"$HIP_ARCH\" \\\n -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF\
-        \ \\\n -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \\\n -DENGINE_ENABLE_NATIVE_CPU=OFF\
-        \ -DGGML_NATIVE=OFF -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON \\\n -DGGML_HIP_GRAPHS=ON -DAUDIOCPP_MODEL_SET=custom\
-        \ -DAUDIOCPP_MODELS=cohere_asr_v2 \\\n -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF\
-        \ \\\n -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF\
-        \ \\\n 2>&1 | tee results/configure.log\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" cmake --build source/build/debug\
-        \ --target audiocpp_cli --parallel 16 2>&1 | tee results/build.log\ncp source/build/debug/CMakeCache.txt results/\n\
-        sha256sum source/build/debug/bin/audiocpp_cli > results/binary-sha256.txt\n"
-    - name: 'base nano: warmup then measured, sequential'
+        git -C source diff > results/source.patch\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" cmake -S source\
+        \ -B source/build/debug -G Ninja \\\n -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \\\n -DCMAKE_C_COMPILER=\"\
+        $ROCM_ROOT/llvm/bin/clang\" -DCMAKE_CXX_COMPILER=\"$ROCM_ROOT/llvm/bin/clang++\" \\\n -DCMAKE_HIP_COMPILER=\"$ROCM_ROOT/llvm/bin/clang++\"\
+        \ -DCMAKE_PREFIX_PATH=\"$ROCM_ROOT\" -DGPU_TARGETS=\"$HIP_ARCH\" \\\n -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF\
+        \ -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF \\\n -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_METAL=OFF\
+        \ -DENGINE_ENABLE_VULKAN=OFF \\\n -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON\
+        \ \\\n -DGGML_HIP_GRAPHS=ON -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS='cohere_asr_v2;gigaam_asr' \\\n -DENGINE_BUILD_TESTS=OFF\
+        \ -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF \\\n -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF\
+        \ -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \\\n 2>&1 | tee results/configure.log\n\"$CONDA_EXE\" run --no-capture-output\
+        \ -p \"$COHERE_ENV\" cmake --build source/build/debug --target audiocpp_cli audiocpp_gguf --parallel 16 2>&1 | tee\
+        \ results/build.log\ncp source/build/debug/CMakeCache.txt results/\nsha256sum source/build/debug/bin/audiocpp_cli\
+        \ > results/binary-sha256.txt\n"
+    - name: Convert official GigaAM-v4 with the repository converter
       run: 'set -euo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" python source/tools/gguf/gigaam_asr_convert.py v4-source gigaam.gguf
+        --staging-dir v4-converted --converter source/build/debug/bin/audiocpp_gguf --spec source/model_specs/gigaam_asr.json
+        --type orig > results/convert.log 2>&1
+
+        '
+    - name: 'base nano: hip'
+      run: 'set -uo pipefail
 
         cd "$COHERE_WORK"
 
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
-        asr --model "$COHERE_WORK/nano.gguf" --backend hip --threads 8 --request-sequence results/requests.json --text-out
-        "results/base-nano.txt" --log > "results/base-nano.log" 2>&1
+        asr --model "$COHERE_WORK/nano.gguf" --backend hip --threads 8 --mode offline --request-sequence results/requests.json
+        --text-out results/base-nano.txt --log > results/base-nano.log 2>&1
 
-        grep -E ''flash_nodes|session.wall_ms|text_output='' "results/base-nano.log"
+        status=$?
+
+        echo "$status" > results/base-nano.exit
+
+        cat results/base-nano.log
+
+        exit 0
 
         '
-    - name: 'base full: warmup then measured, sequential'
+    - name: 'base gigaam: hip'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode offline --request-sequence results/gigaam-requests.json
+        --text-out results/base-gigaam.txt --log > results/base-gigaam.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/base-gigaam.exit
+
+        cat results/base-gigaam.log
+
+        exit 0
+
+        '
+    - name: 'base stream: hip'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
+        --language en --audio inputs/gigaam.wav --words-out results/base-stream-words.json --text-out results/base-stream.txt
+        --log > results/base-stream.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/base-stream.exit
+
+        cat results/base-stream.log
+
+        exit 0
+
+        '
+    - name: Remove only the backend gate and rebuild
       run: 'set -euo pipefail
 
         cd "$COHERE_WORK"
 
-        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
-        asr --model "$COHERE_WORK/full.gguf" --backend hip --threads 8 --request-sequence results/requests.json --text-out
-        "results/base-full.txt" --log > "results/base-full.log" 2>&1
+        echo ''ZGlmZiAtLWdpdCBhL3NyYy9mcmFtZXdvcmsvbW9kdWxlcy9hdHRlbnRpb24vc2NhbGVkX2RvdF9wcm9kdWN0X2F0dGVudGlvbi5jcHAgYi9zcmMvZnJhbWV3b3JrL21vZHVsZXMvYXR0ZW50aW9uL3NjYWxlZF9kb3RfcHJvZHVjdF9hdHRlbnRpb24uY3BwCmluZGV4IDhlNjI4OGFhMi4uOGZhZGVjYjA0IDEwMDY0NAotLS0gYS9zcmMvZnJhbWV3b3JrL21vZHVsZXMvYXR0ZW50aW9uL3NjYWxlZF9kb3RfcHJvZHVjdF9hdHRlbnRpb24uY3BwCisrKyBiL3NyYy9mcmFtZXdvcmsvbW9kdWxlcy9hdHRlbnRpb24vc2NhbGVkX2RvdF9wcm9kdWN0X2F0dGVudGlvbi5jcHAKQEAgLTIzMCw3ICsyMzAsNyBAQCBjb3JlOjpUZW5zb3JWYWx1ZSBidWlsZF9mbGFzaCgKICAgICBhdXRvIHEgPSBjb3JlOjplbnN1cmVfYmFja2VuZF9hZGRyZXNzYWJsZV9sYXlvdXQoY3R4LCBxX2hlYWRzKTsKICAgICBhdXRvIGsgPSBjb3JlOjplbnN1cmVfYmFja2VuZF9hZGRyZXNzYWJsZV9sYXlvdXQoY3R4LCBrX2hlYWRzKTsKICAgICBhdXRvIHYgPSBjb3JlOjplbnN1cmVfYmFja2VuZF9hZGRyZXNzYWJsZV9sYXlvdXQoY3R4LCB2X2hlYWRzKTsKLSAgICBpZiAocGFkX2hlYWRfZGltICYmIGN0eC5iYWNrZW5kX3R5cGUgPT0gY29yZTo6QmFja2VuZFR5cGU6OkN1ZGEpIHsKKyAgICBpZiAocGFkX2hlYWRfZGltKSB7CiAgICAgICAgIGludDY0X3Qgd2lkdGggPSA2NDsKICAgICAgICAgd2hpbGUgKHdpZHRoIDwgcS5zaGFwZS5kaW1zWzNdKSB7CiAgICAgICAgICAgICB3aWR0aCAqPSAyOwo=''
+        | base64 -d > results/remove-gate.patch
 
-        grep -E ''flash_nodes|session.wall_ms|text_output='' "results/base-full.log"
-
-        '
-    - name: Enable supported native-width HIP flash attention and rebuild
-      run: 'set -euo pipefail
-
-        cd "$COHERE_WORK"
-
-        echo ''LS0tIGEvc3JjL21vZGVscy9jb2hlcmVfYXNyX3YyL3BpcGVsaW5lLmNwcAorKysgYi9zcmMvbW9kZWxzL2NvaGVyZV9hc3JfdjIvcGlwZWxpbmUuY3BwCkBAIC00MCw4ICs0MCwxMCBAQAogICAgIHYgPSBtb2R1bGVzOjpUcmFuc3Bvc2VNb2R1bGUoe3swLCAyLCAxLCAzfSwgNH0pLmJ1aWxkKGN0eCwgdik7CiAgICAgVGVuc29yVmFsdWUgeDsKICAgICBib29sIGZsYXNoID0gY3R4LmJhY2tlbmRfdHlwZSA9PSBjb3JlOjpCYWNrZW5kVHlwZTo6Q3VkYTsKLSAgICBpZiAoY3R4LmJhY2tlbmRfdHlwZSA9PSBjb3JlOjpCYWNrZW5kVHlwZTo6TWV0YWwpIHsKLSAgICAgICAgLy8gTWV0YWwncyBzdXBwb3J0ZWQgaGVhZCB3aWR0aHMgZGlmZmVyIGZyb20gQ1VEQSdzIHBhZGRlZCBmbGFzaCBwYXRoLgorICAgIGlmIChjdHguYmFja2VuZF90eXBlID09IGNvcmU6OkJhY2tlbmRUeXBlOjpNZXRhbCB8fAorICAgICAgICBjdHguYmFja2VuZF90eXBlID09IGNvcmU6OkJhY2tlbmRUeXBlOjpWdWxrYW4gfHwKKyAgICAgICAgY3R4LmJhY2tlbmRfdHlwZSA9PSBjb3JlOjpCYWNrZW5kVHlwZTo6SGlwKSB7CisgICAgICAgIC8vIENoZWNrIG5hdGl2ZSBoZWFkLXdpZHRoIHN1cHBvcnQgb3V0c2lkZSBDVURBJ3MgcGFkZGVkIGZsYXNoIHBhdGguCiAgICAgICAgIGF1dG8gKiBwcm9iZSA9IGdnbWxfZmxhc2hfYXR0bl9leHQoY3R4LmdnbWwsIHEudGVuc29yLCBrLnRlbnNvciwgdi50ZW5zb3IsCiAgICAgICAgICAgICBtYXNrLnRlbnNvciwgMS4wZiAvIHN0ZDo6c3FydChzdGF0aWNfY2FzdDxmbG9hdD4ocS5zaGFwZS5kaW1zWzNdKSksIDAuMGYsIDAuMGYpOwogICAgICAgICBmbGFzaCA9IGdnbWxfYmFja2VuZF9zdXBwb3J0c19vcChiYWNrZW5kLCBwcm9iZSk7Cg==''
-        | base64 -d > results/candidate.patch
-
-        git -C source apply ../results/candidate.patch
+        git -C source apply ../results/remove-gate.patch
 
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" cmake --build source/build/debug --target audiocpp_cli --parallel
-        16 > results/build-flash.log 2>&1
+        16 > results/build-padded.log 2>&1
 
-        sha256sum source/build/debug/bin/audiocpp_cli > results/flash-binary-sha256.txt
+        git -C source diff > results/candidate-source.patch
 
         '
-    - name: 'flash nano: warmup then measured, sequential'
-      run: 'set -euo pipefail
+    - name: 'padded nano: hip'
+      run: 'set -uo pipefail
 
         cd "$COHERE_WORK"
 
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
-        asr --model "$COHERE_WORK/nano.gguf" --backend hip --threads 8 --request-sequence results/requests.json --text-out
-        "results/flash-nano.txt" --log > "results/flash-nano.log" 2>&1
+        asr --model "$COHERE_WORK/nano.gguf" --backend hip --threads 8 --mode offline --request-sequence results/requests.json
+        --text-out results/padded-nano.txt --log > results/padded-nano.log 2>&1
 
-        grep -E ''flash_nodes|session.wall_ms|text_output='' "results/flash-nano.log"
+        status=$?
+
+        echo "$status" > results/padded-nano.exit
+
+        cat results/padded-nano.log
+
+        exit "$status"
 
         '
-    - name: 'flash full: warmup then measured, sequential'
-      run: 'set -euo pipefail
+    - name: 'padded gigaam: hip'
+      run: 'set -uo pipefail
 
         cd "$COHERE_WORK"
 
-        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
-        asr --model "$COHERE_WORK/full.gguf" --backend hip --threads 8 --request-sequence results/requests.json --text-out
-        "results/flash-full.txt" --log > "results/flash-full.log" 2>&1
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode offline --request-sequence results/gigaam-requests.json
+        --text-out results/padded-gigaam.txt --log > results/padded-gigaam.log 2>&1
 
-        grep -E ''flash_nodes|session.wall_ms|text_output='' "results/flash-full.log"
+        status=$?
+
+        echo "$status" > results/padded-gigaam.exit
+
+        cat results/padded-gigaam.log
+
+        exit "$status"
 
         '
-    - name: Compare complete transcripts and report measured timing
-      run: "set -euo pipefail\ncd \"$COHERE_WORK\"\nfor model in nano full; do\n diff -u \"results/base-${model}_measured.txt\"\
-        \ \"results/flash-${model}_measured.txt\"\n diff -u \"results/flash-${model}_warmup.txt\" \"results/flash-${model}_measured.txt\"\
-        \ndone\nfor log in results/{base,flash}-{nano,full}.log; do\n echo \"$log\"; grep -E 'flash_nodes|session.wall_ms|workspace'\
-        \ \"$log\"\ndone | tee results/summary.log\ncat results/summary.log >> \"$GITHUB_STEP_SUMMARY\"\n"
+    - name: 'padded stream: hip'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
+        --language en --audio inputs/gigaam.wav --words-out results/padded-stream-words.json --text-out results/padded-stream.txt
+        --log > results/padded-stream.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/padded-stream.exit
+
+        cat results/padded-stream.log
+
+        exit "$status"
+
+        '
+    - name: Compare complete transcripts, stream timestamps and timing
+      run: "set -euo pipefail\ncd \"$COHERE_WORK\"\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" python - <<'PYCOMPARE'\n\
+        import pathlib,json,re\nw=pathlib.Path('results');rows=[]\nfor case in ['nano','gigaam','stream']:\n row={'case':case}\n\
+        \ for profile in ['base','padded']:\n  row[profile+'_exit']=int((w/(profile+'-'+case+'.exit')).read_text())\n  log=(w/(profile+'-'+case+'.log')).read_text(errors='replace')\n\
+        \  row[profile+'_session_ms']=re.findall(r'session.wall_ms ([0-9.]+)',log)\n  row[profile+'_workspace']=re.findall(r'[^\\\
+        n]*(?:workspace|buffer_mb)[^\\n]*',log)\n suffix='.txt' if case=='stream' else '_measured.txt'\n new=(w/('padded-'+case+suffix)).read_text().strip();assert\
+        \ new,new\n if row['base_exit']==0:\n  old=(w/('base-'+case+suffix)).read_text().strip();row['exact_text']=old==new\n\
+        \  assert old==new,(case,old,new)\n  if case=='stream':row['exact_word_timestamps']=json.loads((w/'base-stream-words.json').read_text())==json.loads((w/'padded-stream-words.json').read_text())\n\
+        \ else:row['baseline_failed']=True\n row['padded_text']=new;rows.append(row)\n(w/'comparison.json').write_text(json.dumps(rows,indent=2));print(json.dumps(rows,indent=2))\n\
+        PYCOMPARE\n"
     - name: Upload logs and transcripts only
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: cohere-flash-hip-${{ github.run_id }}
+        name: attention-pad-hip-${{ github.run_id }}
         path: ${{ env.COHERE_WORK }}/results/
         retention-days: 7
+  metal:
+    runs-on: macos-14
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      SOURCE: 6ba75f527226ccff31ba56ebf3e581637ba6d144
+      OMP_NUM_THREADS: '8'
+      OPENBLAS_NUM_THREADS: '8'
+    steps:
+    - name: Prepare conda, pinned weights and inputs without GitHub cache
+      run: "set -euo pipefail\nulimit -c 0\nwork=\"$RUNNER_TEMP/attention-pad-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\"\nmkdir\
+        \ -p \"$work/results\" \"$work/inputs\" \"$work/output\"\necho \"COHERE_WORK=$work\" >> \"$GITHUB_ENV\"\ntools=\"\
+        ${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/tools\"\nmkdir -p \"$tools\"\nconda=\"$tools/miniforge3/bin/conda\"\n\
+        if [[ ! -x \"$conda\" ]]; then\n  curl -fLsS --retry 3 https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-arm64.sh\
+        \ -o \"$work/miniforge.sh\"\n  bash \"$work/miniforge.sh\" -b -p \"$tools/miniforge3\"\nfi\npyenv=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/envs/qwen3-tts\"\
+        \nif [[ ! -x \"$pyenv/bin/python\" ]]; then \"$conda\" create -y -p \"$pyenv\" python=3.12 pip; fi\n\"$conda\" run\
+        \ --no-capture-output -p \"$pyenv\" python -m pip install cmake ninja numpy safetensors\n{\n echo \"CONDA_EXE=$conda\"\
+        \n echo \"COHERE_ENV=$pyenv\"\n} >> \"$GITHUB_ENV\"\n{ uname -a; sw_vers; system_profiler SPHardwareDataType SPDisplaysDataType;\
+        \ } > \"$work/results/environment.log\" 2>&1\ncache=\"${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci/models\"\nmkdir\
+        \ -p \"$cache\"\nif ! echo '1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb  '\"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\"\
+        \ | shasum -a 256 -c - >/dev/null 2>&1; then\n curl -fLsS --retry 3 --max-time 1800 'https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/e6b3a235765c7ded60d53f3bd40429cec9157c31/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-bf16.gguf'\
+        \ -o \"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\"\nfi\necho '1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb\
+        \  '\"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\" | shasum -a 256 -c - | tee -a\
+        \ \"$work/results/model-sha256.log\"\nln -s \"$cache/1d57cab335e731d0fa4eaa5069f3be2ad1cad376c4ef882ca27e60499d59cddb.gguf\"\
+        \ \"$work/nano.gguf\"\ncurl -fLsS --retry 3 'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/tests/audio/en_us-1852__row_000300.wav'\
+        \ -o \"$work/inputs/en_us-1852__row_000300.wav\"\necho 'f9dbd1282c3e26246abb4b1e90c617fbfb2505561081b5acc872a2d698aa2039\
+        \  '\"$work/inputs/en_us-1852__row_000300.wav\" | shasum -a 256 -c -\ncurl -fLsS --retry 3 'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/tests/audio/en_us-1671__row_000110.wav'\
+        \ -o \"$work/inputs/en_us-1671__row_000110.wav\"\necho '5463a41f2bee3e2283d053153f07f411d9c81f6c80528781a53027400e180afb\
+        \  '\"$work/inputs/en_us-1671__row_000110.wav\" | shasum -a 256 -c -\nexport COHERE_WORK=\"$work\"\n\"$conda\" run\
+        \ --no-capture-output -p \"$pyenv\" python - <<'PYINPUT'\nimport os,pathlib,wave,json\nw=pathlib.Path(os.environ['COHERE_WORK']);data=[];params=None\n\
+        for name in ['en_us-1852__row_000300.wav','en_us-1671__row_000110.wav']:\n with wave.open(str(w/'inputs'/name)) as\
+        \ f:\n  current=(f.getnchannels(),f.getsampwidth(),f.getframerate())\n  assert current==(1,2,16000),current\n  params=current;data.append(f.readframes(f.getnframes()))\n\
+        with wave.open(str(w/'inputs/input.wav'),'wb') as f:\n f.setnchannels(1);f.setsampwidth(2);f.setframerate(16000);f.writeframes(b''.join(data))\n\
+        (w/'results/requests.json').write_text(json.dumps([{'id':i,'audio':str(w/'inputs/input.wav'),'options':{'language':'en'}}\
+        \ for i in ['warmup','measured']]))\nPYINPUT\n\nmkdir -p \"$work/v4-source\"\nfor file in config.json e2e_tokenizer.model\
+        \ raw_tokenizer.model model.safetensors; do\n curl -fLsS --retry 3 --max-time 1800 \"https://huggingface.co/ai-sage/GigaAM-v4/resolve/9fe3ebf50c9e0cce5eed60d546938632238b6a96/$file\"\
+        \ -o \"$work/v4-source/$file\"\ndone\ncurl -fLsS --retry 3 \"https://raw.githubusercontent.com/0xShug0/audio.cpp/6ba75f527226ccff31ba56ebf3e581637ba6d144/assets/resources/sample_16k.wav\"\
+        \ -o \"$work/inputs/gigaam.wav\"\n\"$conda\" run --no-capture-output -p \"$pyenv\" python - <<'PYGIGA'\nimport json,os,pathlib,hashlib\n\
+        w=pathlib.Path(os.environ['COHERE_WORK'])\nassert hashlib.sha256((w/'v4-source/model.safetensors').read_bytes()).hexdigest()=='2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a'\n\
+        (w/'results/gigaam-requests.json').write_text(json.dumps([{'id':i,'audio':str(w/'inputs/gigaam.wav'),'options':{'language':'en'}}\
+        \ for i in ['warmup','measured']]))\nPYGIGA\n"
+    - name: Build pinned baseline Debug CLI and converter
+      run: "set -euo pipefail\ncd \"$COHERE_WORK\"\ngit init source\ngit -C source remote add origin https://github.com/0xShug0/audio.cpp.git\n\
+        git -C source -c http.version=HTTP/1.1 fetch --no-tags --depth=1 --filter=blob:none origin \"$SOURCE\"\ngit -C source\
+        \ sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/webui/native/src/'\ngit -C source checkout --detach\
+        \ FETCH_HEAD\ntest \"$(git -C source rev-parse HEAD)\" = \"$SOURCE\"\ngit -C source rev-parse HEAD > results/source.txt\n\
+        git -C source diff > results/source.patch\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" cmake -S source\
+        \ -B source/build/debug -G Ninja \\\n -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \\\n  -DBUILD_SHARED_LIBS=OFF\
+        \ -DGGML_BACKEND_DL=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF \\\n -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_CUDA=OFF\
+        \ -DENGINE_ENABLE_METAL=ON -DENGINE_ENABLE_VULKAN=OFF \\\n -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF -DENGINE_ENABLE_OPENMP=OFF\
+        \ -DGGML_OPENMP=OFF \\\n -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS='cohere_asr_v2;gigaam_asr' \\\n -DENGINE_BUILD_TESTS=OFF\
+        \ -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF \\\n -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF\
+        \ -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \\\n 2>&1 | tee results/configure.log\n\"$CONDA_EXE\" run --no-capture-output\
+        \ -p \"$COHERE_ENV\" cmake --build source/build/debug --target audiocpp_cli audiocpp_gguf --parallel 4 2>&1 | tee\
+        \ results/build.log\ncp source/build/debug/CMakeCache.txt results/\nshasum -a 256 source/build/debug/bin/audiocpp_cli\
+        \ > results/binary-sha256.txt\n"
+    - name: Convert official GigaAM-v4 with the repository converter
+      run: 'set -euo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" python source/tools/gguf/gigaam_asr_convert.py v4-source gigaam.gguf
+        --staging-dir v4-converted --converter source/build/debug/bin/audiocpp_gguf --spec source/model_specs/gigaam_asr.json
+        --type orig > results/convert.log 2>&1
+
+        '
+    - name: 'base nano: metal'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
+        asr --model "$COHERE_WORK/nano.gguf" --backend metal --threads 8 --mode offline --request-sequence results/requests.json
+        --text-out results/base-nano.txt --log > results/base-nano.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/base-nano.exit
+
+        cat results/base-nano.log
+
+        exit 0
+
+        '
+    - name: 'base gigaam: metal'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode offline --request-sequence results/gigaam-requests.json
+        --text-out results/base-gigaam.txt --log > results/base-gigaam.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/base-gigaam.exit
+
+        cat results/base-gigaam.log
+
+        exit 0
+
+        '
+    - name: 'base stream: metal'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
+        --language en --audio inputs/gigaam.wav --words-out results/base-stream-words.json --text-out results/base-stream.txt
+        --log > results/base-stream.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/base-stream.exit
+
+        cat results/base-stream.log
+
+        exit 0
+
+        '
+    - name: Remove only the backend gate and rebuild
+      run: 'set -euo pipefail
+
+        cd "$COHERE_WORK"
+
+        echo ''ZGlmZiAtLWdpdCBhL3NyYy9mcmFtZXdvcmsvbW9kdWxlcy9hdHRlbnRpb24vc2NhbGVkX2RvdF9wcm9kdWN0X2F0dGVudGlvbi5jcHAgYi9zcmMvZnJhbWV3b3JrL21vZHVsZXMvYXR0ZW50aW9uL3NjYWxlZF9kb3RfcHJvZHVjdF9hdHRlbnRpb24uY3BwCmluZGV4IDhlNjI4OGFhMi4uOGZhZGVjYjA0IDEwMDY0NAotLS0gYS9zcmMvZnJhbWV3b3JrL21vZHVsZXMvYXR0ZW50aW9uL3NjYWxlZF9kb3RfcHJvZHVjdF9hdHRlbnRpb24uY3BwCisrKyBiL3NyYy9mcmFtZXdvcmsvbW9kdWxlcy9hdHRlbnRpb24vc2NhbGVkX2RvdF9wcm9kdWN0X2F0dGVudGlvbi5jcHAKQEAgLTIzMCw3ICsyMzAsNyBAQCBjb3JlOjpUZW5zb3JWYWx1ZSBidWlsZF9mbGFzaCgKICAgICBhdXRvIHEgPSBjb3JlOjplbnN1cmVfYmFja2VuZF9hZGRyZXNzYWJsZV9sYXlvdXQoY3R4LCBxX2hlYWRzKTsKICAgICBhdXRvIGsgPSBjb3JlOjplbnN1cmVfYmFja2VuZF9hZGRyZXNzYWJsZV9sYXlvdXQoY3R4LCBrX2hlYWRzKTsKICAgICBhdXRvIHYgPSBjb3JlOjplbnN1cmVfYmFja2VuZF9hZGRyZXNzYWJsZV9sYXlvdXQoY3R4LCB2X2hlYWRzKTsKLSAgICBpZiAocGFkX2hlYWRfZGltICYmIGN0eC5iYWNrZW5kX3R5cGUgPT0gY29yZTo6QmFja2VuZFR5cGU6OkN1ZGEpIHsKKyAgICBpZiAocGFkX2hlYWRfZGltKSB7CiAgICAgICAgIGludDY0X3Qgd2lkdGggPSA2NDsKICAgICAgICAgd2hpbGUgKHdpZHRoIDwgcS5zaGFwZS5kaW1zWzNdKSB7CiAgICAgICAgICAgICB3aWR0aCAqPSAyOwo=''
+        | base64 -d > results/remove-gate.patch
+
+        git -C source apply ../results/remove-gate.patch
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" cmake --build source/build/debug --target audiocpp_cli --parallel
+        4 > results/build-padded.log 2>&1
+
+        git -C source diff > results/candidate-source.patch
+
+        '
+    - name: 'padded nano: metal'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
+        asr --model "$COHERE_WORK/nano.gguf" --backend metal --threads 8 --mode offline --request-sequence results/requests.json
+        --text-out results/padded-nano.txt --log > results/padded-nano.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/padded-nano.exit
+
+        cat results/padded-nano.log
+
+        exit "$status"
+
+        '
+    - name: 'padded gigaam: metal'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode offline --request-sequence results/gigaam-requests.json
+        --text-out results/padded-gigaam.txt --log > results/padded-gigaam.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/padded-gigaam.exit
+
+        cat results/padded-gigaam.log
+
+        exit "$status"
+
+        '
+    - name: 'padded stream: metal'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
+        --language en --audio inputs/gigaam.wav --words-out results/padded-stream-words.json --text-out results/padded-stream.txt
+        --log > results/padded-stream.log 2>&1
+
+        status=$?
+
+        echo "$status" > results/padded-stream.exit
+
+        cat results/padded-stream.log
+
+        exit "$status"
+
+        '
+    - name: Compare complete transcripts, stream timestamps and timing
+      run: "set -euo pipefail\ncd \"$COHERE_WORK\"\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" python - <<'PYCOMPARE'\n\
+        import pathlib,json,re\nw=pathlib.Path('results');rows=[]\nfor case in ['nano','gigaam','stream']:\n row={'case':case}\n\
+        \ for profile in ['base','padded']:\n  row[profile+'_exit']=int((w/(profile+'-'+case+'.exit')).read_text())\n  log=(w/(profile+'-'+case+'.log')).read_text(errors='replace')\n\
+        \  row[profile+'_session_ms']=re.findall(r'session.wall_ms ([0-9.]+)',log)\n  row[profile+'_workspace']=re.findall(r'[^\\\
+        n]*(?:workspace|buffer_mb)[^\\n]*',log)\n suffix='.txt' if case=='stream' else '_measured.txt'\n new=(w/('padded-'+case+suffix)).read_text().strip();assert\
+        \ new,new\n if row['base_exit']==0:\n  old=(w/('base-'+case+suffix)).read_text().strip();row['exact_text']=old==new\n\
+        \  assert old==new,(case,old,new)\n  if case=='stream':row['exact_word_timestamps']=json.loads((w/'base-stream-words.json').read_text())==json.loads((w/'padded-stream-words.json').read_text())\n\
+        \ else:row['baseline_failed']=True\n row['padded_text']=new;rows.append(row)\n(w/'comparison.json').write_text(json.dumps(rows,indent=2));print(json.dumps(rows,indent=2))\n\
+        PYCOMPARE\n"
+    - name: Upload logs and transcripts only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: attention-pad-metal-${{ github.run_id }}
+        path: ${{ env.COHERE_WORK }}/results/
+        retention-days: 7
+    needs: hip
