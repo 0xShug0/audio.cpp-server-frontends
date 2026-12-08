@@ -1,4 +1,4 @@
-name: Current attention selection HIP A B
+name: Current attention HIP with GigaAM F16 and Q8
 'on':
   workflow_dispatch: {}
 permissions:
@@ -88,6 +88,12 @@ jobs:
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" python source/tools/gguf/gigaam_asr_convert.py v4-source gigaam.gguf
         --staging-dir v4-converted --converter source/build/debug/bin/audiocpp_gguf --spec source/model_specs/gigaam_asr.json
         --type orig > results/convert.log 2>&1
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" python source/tools/gguf/gigaam_asr_convert.py v4-source gigaam-q8.gguf
+        --staging-dir v4-q8-converted --converter source/build/debug/bin/audiocpp_gguf --spec source/model_specs/gigaam_asr.json
+        --type q8_0 > results/convert-q8.log 2>&1
+
+        sha256sum gigaam-q8.gguf > results/q8-sha256.txt
 
         '
     - name: 'base nano: hip'
@@ -233,6 +239,24 @@ jobs:
         exit "$status"
 
         '
+    - name: 'padded gigaam Q8: hip'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        status=0
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam-q8.gguf" --backend hip --threads 8 --mode offline --request-sequence results/gigaam-requests.json
+        --text-out results/padded-gigaam-q8.txt --log > results/padded-gigaam-q8.log 2>&1 || status=$?
+
+        echo "$status" > results/padded-gigaam-q8.exit
+
+        cat results/padded-gigaam-q8.log
+
+        exit "$status"
+
+        '
     - name: 'padded stream: hip'
       run: 'set -uo pipefail
 
@@ -252,6 +276,31 @@ jobs:
         exit "$status"
 
         '
+    - name: 'padded stream Q8: hip'
+      run: 'set -uo pipefail
+
+        cd "$COHERE_WORK"
+
+        status=0
+
+        "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
+        asr --model "$COHERE_WORK/gigaam-q8.gguf" --backend hip --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
+        --language en --audio inputs/gigaam.wav --words-out results/padded-stream-q8-words.json --text-out results/padded-stream-q8.txt
+        --log > results/padded-stream-q8.log 2>&1 || status=$?
+
+        echo "$status" > results/padded-stream-q8.exit
+
+        cat results/padded-stream-q8.log
+
+        exit "$status"
+
+        '
+    - name: Validate Q8 offline and streaming against the known sample transcript
+      run: "set -euo pipefail\ncd \"$COHERE_WORK\"\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" python - <<'PYQ8'\n\
+        from pathlib import Path\nimport json\nr=Path('results');rows=[]\nfor case in ['gigaam','stream']:\n text=(r/('padded-'+case+'-q8'+('_measured.txt'\
+        \ if case=='gigaam' else '.txt'))).read_text().strip()\n reference=(r/('padded-'+case+('_measured.txt' if case=='gigaam'\
+        \ else '.txt'))).read_text().strip()\n assert text,text\n rows.append({'case':case,'q8_text':text,'f16_text':reference,'exact_f16':text==reference})\n\
+        (r/'q8-comparison.json').write_text(json.dumps(rows,indent=2));print(json.dumps(rows,indent=2))\nPYQ8\n"
     - name: Compare complete transcripts, stream timestamps and timing
       run: "set -euo pipefail\ncd \"$COHERE_WORK\"\n\"$CONDA_EXE\" run --no-capture-output -p \"$COHERE_ENV\" python - <<'PYCOMPARE'\n\
         import pathlib,json,re\nw=pathlib.Path('results');rows=[]\nfor case in ['nano','full','gigaam','stream']:\n row={'case':case}\n\
