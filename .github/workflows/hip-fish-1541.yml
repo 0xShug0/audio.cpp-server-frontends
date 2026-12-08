@@ -89,11 +89,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
         asr --model "$COHERE_WORK/nano.gguf" --backend hip --threads 8 --mode offline --request-sequence results/requests.json
-        --text-out results/base-nano.txt --log > results/base-nano.log 2>&1
-
-        status=$?
+        --text-out results/base-nano.txt --log > results/base-nano.log 2>&1 || status=$?
 
         echo "$status" > results/base-nano.exit
 
@@ -107,11 +107,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode offline --request-sequence results/gigaam-requests.json
-        --text-out results/base-gigaam.txt --log > results/base-gigaam.log 2>&1
-
-        status=$?
+        --text-out results/base-gigaam.txt --log > results/base-gigaam.log 2>&1 || status=$?
 
         echo "$status" > results/base-gigaam.exit
 
@@ -125,12 +125,12 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
         --language en --audio inputs/gigaam.wav --words-out results/base-stream-words.json --text-out results/base-stream.txt
-        --log > results/base-stream.log 2>&1
-
-        status=$?
+        --log > results/base-stream.log 2>&1 || status=$?
 
         echo "$status" > results/base-stream.exit
 
@@ -160,11 +160,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
         asr --model "$COHERE_WORK/nano.gguf" --backend hip --threads 8 --mode offline --request-sequence results/requests.json
-        --text-out results/padded-nano.txt --log > results/padded-nano.log 2>&1
-
-        status=$?
+        --text-out results/padded-nano.txt --log > results/padded-nano.log 2>&1 || status=$?
 
         echo "$status" > results/padded-nano.exit
 
@@ -178,11 +178,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode offline --request-sequence results/gigaam-requests.json
-        --text-out results/padded-gigaam.txt --log > results/padded-gigaam.log 2>&1
-
-        status=$?
+        --text-out results/padded-gigaam.txt --log > results/padded-gigaam.log 2>&1 || status=$?
 
         echo "$status" > results/padded-gigaam.exit
 
@@ -196,12 +196,12 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend hip --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
         --language en --audio inputs/gigaam.wav --words-out results/padded-stream-words.json --text-out results/padded-stream.txt
-        --log > results/padded-stream.log 2>&1
-
-        status=$?
+        --log > results/padded-stream.log 2>&1 || status=$?
 
         echo "$status" > results/padded-stream.exit
 
@@ -301,11 +301,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
         asr --model "$COHERE_WORK/nano.gguf" --backend metal --threads 8 --mode offline --request-sequence results/requests.json
-        --text-out results/base-nano.txt --log > results/base-nano.log 2>&1
-
-        status=$?
+        --text-out results/base-nano.txt --log > results/base-nano.log 2>&1 || status=$?
 
         echo "$status" > results/base-nano.exit
 
@@ -319,11 +319,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode offline --request-sequence results/gigaam-requests.json
-        --text-out results/base-gigaam.txt --log > results/base-gigaam.log 2>&1
-
-        status=$?
+        --text-out results/base-gigaam.txt --log > results/base-gigaam.log 2>&1 || status=$?
 
         echo "$status" > results/base-gigaam.exit
 
@@ -337,12 +337,12 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
         --language en --audio inputs/gigaam.wav --words-out results/base-stream-words.json --text-out results/base-stream.txt
-        --log > results/base-stream.log 2>&1
-
-        status=$?
+        --log > results/base-stream.log 2>&1 || status=$?
 
         echo "$status" > results/base-stream.exit
 
@@ -372,11 +372,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family cohere_asr_v2 --task
         asr --model "$COHERE_WORK/nano.gguf" --backend metal --threads 8 --mode offline --request-sequence results/requests.json
-        --text-out results/padded-nano.txt --log > results/padded-nano.log 2>&1
-
-        status=$?
+        --text-out results/padded-nano.txt --log > results/padded-nano.log 2>&1 || status=$?
 
         echo "$status" > results/padded-nano.exit
 
@@ -390,11 +390,11 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode offline --request-sequence results/gigaam-requests.json
-        --text-out results/padded-gigaam.txt --log > results/padded-gigaam.log 2>&1
-
-        status=$?
+        --text-out results/padded-gigaam.txt --log > results/padded-gigaam.log 2>&1 || status=$?
 
         echo "$status" > results/padded-gigaam.exit
 
@@ -408,12 +408,12 @@ jobs:
 
         cd "$COHERE_WORK"
 
+        status=0
+
         "$CONDA_EXE" run --no-capture-output -p "$COHERE_ENV" source/build/debug/bin/audiocpp_cli --family gigaam_asr --task
         asr --model "$COHERE_WORK/gigaam.gguf" --backend metal --threads 8 --mode streaming --session-option gigaam_asr.future_context_ms=160
         --language en --audio inputs/gigaam.wav --words-out results/padded-stream-words.json --text-out results/padded-stream.txt
-        --log > results/padded-stream.log 2>&1
-
-        status=$?
+        --log > results/padded-stream.log 2>&1 || status=$?
 
         echo "$status" > results/padded-stream.exit
 
@@ -440,3 +440,4 @@ jobs:
         path: ${{ env.COHERE_WORK }}/results/
         retention-days: 7
     needs: hip
+    if: always()
