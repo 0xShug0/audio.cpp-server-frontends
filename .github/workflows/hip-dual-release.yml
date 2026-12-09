@@ -108,6 +108,11 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           activate-environment: qwen3-tts
+          # Keep Miniconda, the env and the package cache in the job's temp dir.
+          # On a self-hosted runner the defaults are the account's home, so they
+          # outlive the job.
+          installation-dir: ${{ runner.temp }}/miniconda3
+          pkgs-dirs: ${{ runner.temp }}/conda_pkgs_dir
           python-version: '3.12'
           auto-activate-base: false
       - name: Validate hipBLASLt package
