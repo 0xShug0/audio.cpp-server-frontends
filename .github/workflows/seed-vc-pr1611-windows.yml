@@ -243,9 +243,10 @@ jobs:
           $code = [int](Get-Content results/pr-v2.exit)
           if ($code -ne 0) { throw 'PR V2 failed' }
       - name: Validate complete finite output and parent parity
-        if: ${{ !cancelled() && hashFiles('results/pr-v2.exit') != '' }}
+        if: ${{ !cancelled() }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if (!(Test-Path results/pr-v2.exit)) { throw 'Inference did not finish; validation is incomplete' }
           @'
           import json, hashlib
           from pathlib import Path
