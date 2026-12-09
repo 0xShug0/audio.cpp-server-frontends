@@ -1,0 +1,192 @@
+name: Seed-VC PR 1611 Windows correctness
+on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/seed-vc-pr1611-windows.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: seed-vc-pr1611-windows
+  cancel-in-progress: false
+jobs:
+  seed-vc:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      OMP_NUM_THREADS: '8'
+      OPENBLAS_NUM_THREADS: '8'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: f64d06212687f0b7068c4b605ec86fc06c28a144
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            app
+            cmake
+            external
+            include
+            model_specs
+            scripts
+            src
+            tests
+            assets/resources
+            assets/framework/models/marblenet_vad
+            assets/framework/models/silero_vad
+            webui/native/demo_voices
+          path: source
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: qwen3-tts
+          python-version: '3.12'
+          auto-activate-base: false
+      - name: Prepare the established Windows HIP SDK
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results, inputs | Out-Null
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory | Format-List | Out-File results/environment.log
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores | Format-List | Add-Content results/environment.log
+          conda run --no-capture-output -n qwen3-tts python -m pip install ninja huggingface_hub soundfile numpy
+          if ($LASTEXITCODE -ne 0) { throw 'Python tool installation failed' }
+          conda run --no-capture-output -n qwen3-tts python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ 'rocm[libraries,devel]==10.0.0'
+          if ($LASTEXITCODE -ne 0) { throw 'ROCm SDK installation failed' }
+          conda run --no-capture-output -n qwen3-tts rocm-sdk init
+          if ($LASTEXITCODE -ne 0) { throw 'ROCm SDK initialization failed' }
+          $rocm = ((conda run -n qwen3-tts rocm-sdk path --root) | Out-String).Trim()
+          $bin = ((conda run -n qwen3-tts rocm-sdk path --bin) | Out-String).Trim()
+          $cmake = ((conda run -n qwen3-tts rocm-sdk path --cmake) | Out-String).Trim()
+          "ROCM_PATH=$rocm" | Add-Content $env:GITHUB_ENV
+          "HIP_PATH=$rocm" | Add-Content $env:GITHUB_ENV
+          'HIP_PLATFORM=amd' | Add-Content $env:GITHUB_ENV
+          "CMAKE_PREFIX_PATH=$cmake" | Add-Content $env:GITHUB_ENV
+          "HIP_DEVICE_LIB_PATH=$rocm/lib/llvm/amdgcn/bitcode" | Add-Content $env:GITHUB_ENV
+          "LLVM_PATH=$rocm/lib/llvm" | Add-Content $env:GITHUB_ENV
+          $bin | Add-Content $env:GITHUB_PATH
+          "$rocm/lib/llvm/bin" | Add-Content $env:GITHUB_PATH
+          & "$rocm/lib/llvm/bin/clang++.exe" --version | Out-File results/compiler.log
+      - name: Download and verify the Q8 package in runner-local storage
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cache = Join-Path $env:LOCALAPPDATA 'audio-cpp-ci/models'
+          $model = Join-Path $cache 'SeedVC-MLX-GGUF/seed-vc-mlx-q8_0.gguf'
+          $expected = '17aaccb16e230a5b105187b7bccf3a67ec9899047cddac255c335c73091a88c8'
+          if (Test-Path $model) {
+            if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { Remove-Item $model }
+          }
+          if (-not (Test-Path $model)) {
+            conda run --no-capture-output -n qwen3-tts hf download audio-cpp/audio.cpp-gguf SeedVC-MLX-GGUF/seed-vc-mlx-q8_0.gguf --revision 445cb2157d72040b54cff1809424bd072fa9707b --local-dir $cache
+            if ($LASTEXITCODE -ne 0) { throw 'Model download failed' }
+          }
+          if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Model SHA256 mismatch' }
+          Get-FileHash $model -Algorithm SHA256 | Format-List | Out-File results/model-sha256.txt
+          "SEED_MODEL=$model" | Add-Content $env:GITHUB_ENV
+          @'
+          import soundfile as sf
+          from pathlib import Path
+          x, sr = sf.read('source/assets/resources/qwen3_tts_longform_asr_input.wav', dtype='float32', always_2d=True)
+          assert len(x) >= sr * 65
+          sf.write('inputs/source-65s.wav', x[:sr*65].mean(axis=1), sr, subtype='PCM_16')
+          x, sr = sf.read('source/assets/resources/a.wav', dtype='float32', always_2d=True)
+          sf.write('inputs/reference.wav', x[:sr*5].mean(axis=1), sr, subtype='PCM_16')
+          print('source_seconds=65; reference_seconds=5', flush=True)
+          '@ | conda run --no-capture-output -n qwen3-tts python -
+          if ($LASTEXITCODE -ne 0) { throw 'Input preparation failed' }
+      - name: Build the unchanged parent in Debug
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git -C source checkout --detach 5266669b9e14b6f8ea15029bd94a1520216ab4ab
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline checkout failed' }
+          git -C source rev-parse HEAD | Set-Content results/baseline-source.txt
+          & source/scripts/build_windows_hip.ps1 -RocmPath $env:ROCM_PATH -GpuTargets gfx1151 -BuildDir "$PWD/source/build/debug" -BuildType Debug -NoNativeCpu -DeploymentBuild -ConfigureOnly 2>&1 | Tee-Object results/configure-sdk.log
+          if ($LASTEXITCODE -ne 0) { throw 'HIP configuration failed' }
+          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=seed_vc -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF -DAUDIOCPP_STATIC_ESPEAK=OFF -DGGML_HIP_NO_VMM=ON '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types' 2>&1 | Tee-Object results/baseline-configure.log
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline configure failed' }
+          cmake --build source/build/debug --target audiocpp_cli --parallel 8 2>&1 | Tee-Object results/baseline-build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline build failed' }
+          Get-FileHash source/build/debug/bin/audiocpp_cli.exe -Algorithm SHA256 | Format-List | Out-File results/baseline-binary.txt
+      - name: Parent V1 long-form conversion
+        continue-on-error: true
+        run: |
+          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v1.wav --out-format float32 --log 2>&1 | Tee-Object results/baseline-v1.log
+          $code = $LASTEXITCODE
+          $code | Set-Content results/baseline-v1.exit
+          if ($code -ne 0) { throw 'Parent V1 failed; PR cases will still run' }
+      - name: Parent V2 long-form conversion
+        continue-on-error: true
+        run: |
+          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v2.wav --out-format float32 --log 2>&1 | Tee-Object results/baseline-v2.log
+          $code = $LASTEXITCODE
+          $code | Set-Content results/baseline-v2.exit
+          if ($code -ne 0) { throw 'Parent V2 failed; PR cases will still run' }
+      - name: Build the exact PR head
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git -C source checkout --detach f64d06212687f0b7068c4b605ec86fc06c28a144
+          if ($LASTEXITCODE -ne 0) { throw 'PR checkout failed' }
+          git -C source rev-parse HEAD | Set-Content results/pr-source.txt
+          if ((git -C source status --porcelain | Out-String).Trim()) { throw 'Source worktree is modified' }
+          cmake --build source/build/debug --target audiocpp_cli --parallel 8 2>&1 | Tee-Object results/pr-build.log
+          if ($LASTEXITCODE -ne 0) { throw 'PR build failed' }
+          Get-FileHash source/build/debug/bin/audiocpp_cli.exe -Algorithm SHA256 | Format-List | Out-File results/pr-binary.txt
+      - name: PR V1 long-form conversion
+        continue-on-error: true
+        run: |
+          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v1.wav --out-format float32 --log 2>&1 | Tee-Object results/pr-v1.log
+          $code = $LASTEXITCODE
+          $code | Set-Content results/pr-v1.exit
+          if ($code -ne 0) { throw 'PR V1 failed; the V2 case will still run' }
+      - name: PR V2 long-form conversion
+        continue-on-error: true
+        run: |
+          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v2.wav --out-format float32 --log 2>&1 | Tee-Object results/pr-v2.log
+          $code = $LASTEXITCODE
+          $code | Set-Content results/pr-v2.exit
+          if ($code -ne 0) { throw 'PR V2 failed' }
+      - name: Validate complete finite output and parent parity
+        run: |
+          @'
+          import json, hashlib
+          from pathlib import Path
+          import numpy as np
+          import soundfile as sf
+          rows=[]
+          for route in ('v1','v2'):
+              values={}
+              for version in ('baseline','pr'):
+                  p=Path(f'results/{version}-{route}.wav')
+                  status=int(Path(f'results/{version}-{route}.exit').read_text(encoding='utf-8-sig').strip())
+                  if status != 0:
+                      values[version]={'exit_code':status}
+                      continue
+                  x,sr=sf.read(p,dtype='float32',always_2d=True)
+                  duration=len(x)/sr
+                  assert np.isfinite(x).all(), f'{p}: nonfinite output'
+                  assert abs(duration-65)<1, f'{p}: incomplete duration {duration}'
+                  rms=float(np.sqrt(np.mean(x.astype(np.float64)**2)))
+                  assert rms>1e-5, f'{p}: silent output'
+                  values[version]={'exit_code':0,'duration_seconds':duration,'sample_rate':sr,'frames':len(x),'rms':rms,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
+                  assert 'session.wall_ms' in Path(f'results/{version}-{route}.log').read_text(errors='replace')
+              parity=(values['baseline']['sha256']==values['pr']['sha256']) if 'sha256' in values['baseline'] and 'sha256' in values['pr'] else None
+              row={'route':route,**values,'byte_identical':parity}
+              rows.append(row)
+              print(json.dumps(row),flush=True)
+          Path('results/summary.json').write_text(json.dumps(rows,indent=2))
+          assert all(r['pr']['exit_code']==0 for r in rows), 'A PR long-form conversion failed'
+          assert all(r['byte_identical'] is not False for r in rows), 'Seeded outputs changed; inspect saved WAVs and logs'
+          '@ | conda run --no-capture-output -n qwen3-tts python -
+          if ($LASTEXITCODE -ne 0) { throw 'Output validation failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seed-vc-pr1611-windows-results
+          path: results/
+          retention-days: 7
