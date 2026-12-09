@@ -116,16 +116,54 @@ jobs:
       - name: Parent V1 long-form conversion
         continue-on-error: true
         run: |
-          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v1.wav --out-format float32 --log 2>&1 | Tee-Object results/baseline-v1.log
-          $code = $LASTEXITCODE
-          $code | Set-Content results/baseline-v1.exit
+          $job = Start-Job -ScriptBlock {
+            param($root)
+            Set-Location $root
+            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v1.wav --out-format float32 --log
+            $LASTEXITCODE | Set-Content results/baseline-v1.exit
+          } -ArgumentList $PWD.Path
+          $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
+          do {
+            Get-Process -Name audiocpp_cli -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_.Path -eq (Resolve-Path 'source/build/debug/bin/audiocpp_cli.exe').ProviderPath) {
+                $peakWorking = [Math]::Max($peakWorking, $_.PeakWorkingSet64)
+                $peakCommit = [Math]::Max($peakCommit, $_.PeakPagedMemorySize64)
+                $peakPrivate = [Math]::Max($peakPrivate, $_.PrivateMemorySize64)
+                $samples++
+              }
+            }
+            Start-Sleep -Milliseconds 50
+          } while ($job.State -in @('NotStarted', 'Running'))
+          Receive-Job -Job $job -Wait 2>&1 | Tee-Object results/baseline-v1.log
+          @{peak_working_set_bytes=$peakWorking; peak_private_commit_bytes=$peakCommit; sampled_peak_private_bytes=$peakPrivate; memory_samples=$samples} | ConvertTo-Json | Set-Content results/baseline-v1.memory.json
+          if ($samples -eq 0) { throw 'CLI process memory was not observed' }
+          $code = [int](Get-Content results/baseline-v1.exit)
           if ($code -ne 0) { throw 'Parent V1 failed; PR cases will still run' }
       - name: Parent V2 long-form conversion
         continue-on-error: true
         run: |
-          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v2.wav --out-format float32 --log 2>&1 | Tee-Object results/baseline-v2.log
-          $code = $LASTEXITCODE
-          $code | Set-Content results/baseline-v2.exit
+          $job = Start-Job -ScriptBlock {
+            param($root)
+            Set-Location $root
+            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v2.wav --out-format float32 --log
+            $LASTEXITCODE | Set-Content results/baseline-v2.exit
+          } -ArgumentList $PWD.Path
+          $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
+          do {
+            Get-Process -Name audiocpp_cli -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_.Path -eq (Resolve-Path 'source/build/debug/bin/audiocpp_cli.exe').ProviderPath) {
+                $peakWorking = [Math]::Max($peakWorking, $_.PeakWorkingSet64)
+                $peakCommit = [Math]::Max($peakCommit, $_.PeakPagedMemorySize64)
+                $peakPrivate = [Math]::Max($peakPrivate, $_.PrivateMemorySize64)
+                $samples++
+              }
+            }
+            Start-Sleep -Milliseconds 50
+          } while ($job.State -in @('NotStarted', 'Running'))
+          Receive-Job -Job $job -Wait 2>&1 | Tee-Object results/baseline-v2.log
+          @{peak_working_set_bytes=$peakWorking; peak_private_commit_bytes=$peakCommit; sampled_peak_private_bytes=$peakPrivate; memory_samples=$samples} | ConvertTo-Json | Set-Content results/baseline-v2.memory.json
+          if ($samples -eq 0) { throw 'CLI process memory was not observed' }
+          $code = [int](Get-Content results/baseline-v2.exit)
           if ($code -ne 0) { throw 'Parent V2 failed; PR cases will still run' }
       - name: Build the exact PR head
         run: |
@@ -140,16 +178,54 @@ jobs:
       - name: PR V1 long-form conversion
         continue-on-error: true
         run: |
-          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v1.wav --out-format float32 --log 2>&1 | Tee-Object results/pr-v1.log
-          $code = $LASTEXITCODE
-          $code | Set-Content results/pr-v1.exit
+          $job = Start-Job -ScriptBlock {
+            param($root)
+            Set-Location $root
+            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v1.wav --out-format float32 --log
+            $LASTEXITCODE | Set-Content results/pr-v1.exit
+          } -ArgumentList $PWD.Path
+          $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
+          do {
+            Get-Process -Name audiocpp_cli -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_.Path -eq (Resolve-Path 'source/build/debug/bin/audiocpp_cli.exe').ProviderPath) {
+                $peakWorking = [Math]::Max($peakWorking, $_.PeakWorkingSet64)
+                $peakCommit = [Math]::Max($peakCommit, $_.PeakPagedMemorySize64)
+                $peakPrivate = [Math]::Max($peakPrivate, $_.PrivateMemorySize64)
+                $samples++
+              }
+            }
+            Start-Sleep -Milliseconds 50
+          } while ($job.State -in @('NotStarted', 'Running'))
+          Receive-Job -Job $job -Wait 2>&1 | Tee-Object results/pr-v1.log
+          @{peak_working_set_bytes=$peakWorking; peak_private_commit_bytes=$peakCommit; sampled_peak_private_bytes=$peakPrivate; memory_samples=$samples} | ConvertTo-Json | Set-Content results/pr-v1.memory.json
+          if ($samples -eq 0) { throw 'CLI process memory was not observed' }
+          $code = [int](Get-Content results/pr-v1.exit)
           if ($code -ne 0) { throw 'PR V1 failed; the V2 case will still run' }
       - name: PR V2 long-form conversion
         continue-on-error: true
         run: |
-          conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v2.wav --out-format float32 --log 2>&1 | Tee-Object results/pr-v2.log
-          $code = $LASTEXITCODE
-          $code | Set-Content results/pr-v2.exit
+          $job = Start-Job -ScriptBlock {
+            param($root)
+            Set-Location $root
+            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v2.wav --out-format float32 --log
+            $LASTEXITCODE | Set-Content results/pr-v2.exit
+          } -ArgumentList $PWD.Path
+          $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
+          do {
+            Get-Process -Name audiocpp_cli -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_.Path -eq (Resolve-Path 'source/build/debug/bin/audiocpp_cli.exe').ProviderPath) {
+                $peakWorking = [Math]::Max($peakWorking, $_.PeakWorkingSet64)
+                $peakCommit = [Math]::Max($peakCommit, $_.PeakPagedMemorySize64)
+                $peakPrivate = [Math]::Max($peakPrivate, $_.PrivateMemorySize64)
+                $samples++
+              }
+            }
+            Start-Sleep -Milliseconds 50
+          } while ($job.State -in @('NotStarted', 'Running'))
+          Receive-Job -Job $job -Wait 2>&1 | Tee-Object results/pr-v2.log
+          @{peak_working_set_bytes=$peakWorking; peak_private_commit_bytes=$peakCommit; sampled_peak_private_bytes=$peakPrivate; memory_samples=$samples} | ConvertTo-Json | Set-Content results/pr-v2.memory.json
+          if ($samples -eq 0) { throw 'CLI process memory was not observed' }
+          $code = [int](Get-Content results/pr-v2.exit)
           if ($code -ne 0) { throw 'PR V2 failed' }
       - name: Validate complete finite output and parent parity
         run: |
@@ -173,7 +249,7 @@ jobs:
                   assert abs(duration-65)<1, f'{p}: incomplete duration {duration}'
                   rms=float(np.sqrt(np.mean(x.astype(np.float64)**2)))
                   assert rms>1e-5, f'{p}: silent output'
-                  values[version]={'exit_code':0,'duration_seconds':duration,'sample_rate':sr,'frames':len(x),'rms':rms,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
+                  values[version]={**json.loads(Path(f'results/{version}-{route}.memory.json').read_text(encoding='utf-8-sig')),'exit_code':0,'duration_seconds':duration,'sample_rate':sr,'frames':len(x),'rms':rms,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
                   assert 'session.wall_ms' in Path(f'results/{version}-{route}.log').read_text(errors='replace')
               parity=(values['baseline']['sha256']==values['pr']['sha256']) if 'sha256' in values['baseline'] and 'sha256' in values['pr'] else None
               row={'route':route,**values,'byte_identical':parity}
