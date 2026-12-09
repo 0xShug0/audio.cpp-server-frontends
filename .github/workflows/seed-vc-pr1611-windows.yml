@@ -43,12 +43,26 @@ jobs:
           path: source
           persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
-      - uses: conda-incubator/setup-miniconda@v3
-        with:
-          miniforge-version: latest
-          activate-environment: qwen3-tts
-          python-version: '3.12'
-          auto-activate-base: false
+      - name: Use installed runner Conda
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results, inputs | Out-Null
+          $candidates = @("$env:USERPROFILE\miniconda3\Scripts\conda.exe", 'C:\Miniforge3\Scripts\conda.exe')
+          $condaExe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (!$condaExe) { throw 'Runner has no installed Conda executable' }
+          & $condaExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Conda is unusable' }
+          $base = Split-Path (Split-Path $condaExe)
+          "$base\Scripts" | Add-Content $env:GITHUB_PATH
+          "$base\condabin" | Add-Content $env:GITHUB_PATH
+          $envs = (& $condaExe env list --json | ConvertFrom-Json).envs
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate Conda environments' }
+          if (!($envs | Where-Object { (Split-Path $_ -Leaf) -eq 'qwen3-tts' })) {
+            & $condaExe create -y -n qwen3-tts python=3.12
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot create qwen3-tts environment' }
+          }
+          & $condaExe run --no-capture-output -n qwen3-tts python --version
+          if ($LASTEXITCODE -ne 0) { throw 'qwen3-tts environment is unusable' }
       - name: Prepare the established Windows HIP SDK
         run: |
           $ErrorActionPreference = 'Stop'
@@ -229,7 +243,7 @@ jobs:
           $code = [int](Get-Content results/pr-v2.exit)
           if ($code -ne 0) { throw 'PR V2 failed' }
       - name: Validate complete finite output and parent parity
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('results/pr-v2.exit') != '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           @'
