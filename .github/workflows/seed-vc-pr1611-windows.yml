@@ -119,7 +119,7 @@ jobs:
           $job = Start-Job -ScriptBlock {
             param($root)
             Set-Location $root
-            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v1.wav --out-format float32 --log
+            conda run --no-capture-output -n qwen3-tts .\source\build\debug\bin\audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v1.wav --out-format float32 --log
             $LASTEXITCODE | Set-Content results/baseline-v1.exit
           } -ArgumentList $PWD.Path
           $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
@@ -145,7 +145,7 @@ jobs:
           $job = Start-Job -ScriptBlock {
             param($root)
             Set-Location $root
-            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v2.wav --out-format float32 --log
+            conda run --no-capture-output -n qwen3-tts .\source\build\debug\bin\audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/baseline-v2.wav --out-format float32 --log
             $LASTEXITCODE | Set-Content results/baseline-v2.exit
           } -ArgumentList $PWD.Path
           $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
@@ -181,7 +181,7 @@ jobs:
           $job = Start-Job -ScriptBlock {
             param($root)
             Set-Location $root
-            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v1.wav --out-format float32 --log
+            conda run --no-capture-output -n qwen3-tts .\source\build\debug\bin\audiocpp_cli.exe --task vc --family seed_vc --task-route v1_whisper_bigvgan_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v1.wav --out-format float32 --log
             $LASTEXITCODE | Set-Content results/pr-v1.exit
           } -ArgumentList $PWD.Path
           $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
@@ -207,7 +207,7 @@ jobs:
           $job = Start-Job -ScriptBlock {
             param($root)
             Set-Location $root
-            conda run --no-capture-output -n qwen3-tts source/build/debug/bin/audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v2.wav --out-format float32 --log
+            conda run --no-capture-output -n qwen3-tts .\source\build\debug\bin\audiocpp_cli.exe --task vc --family seed_vc --task-route v2_vc --model "$env:SEED_MODEL" --backend hip --threads 8 --audio inputs/source-65s.wav --voice-ref inputs/reference.wav --seed 1234 --out results/pr-v2.wav --out-format float32 --log
             $LASTEXITCODE | Set-Content results/pr-v2.exit
           } -ArgumentList $PWD.Path
           $peakWorking = 0L; $peakCommit = 0L; $peakPrivate = 0L; $samples = 0
@@ -228,7 +228,9 @@ jobs:
           $code = [int](Get-Content results/pr-v2.exit)
           if ($code -ne 0) { throw 'PR V2 failed' }
       - name: Validate complete finite output and parent parity
+        if: ${{ !cancelled() }}
         run: |
+          $ErrorActionPreference = 'Stop'
           @'
           import json, hashlib
           from pathlib import Path
@@ -260,6 +262,7 @@ jobs:
           assert all(r['byte_identical'] is not False for r in rows), 'Seeded outputs changed; inspect saved WAVs and logs'
           '@ | conda run --no-capture-output -n qwen3-tts python -
           if ($LASTEXITCODE -ne 0) { throw 'Output validation failed' }
+          if (!(Test-Path results/summary.json)) { throw 'Validation did not produce a summary' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
