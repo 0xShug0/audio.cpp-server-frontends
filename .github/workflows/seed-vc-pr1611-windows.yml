@@ -98,7 +98,8 @@ jobs:
           x, sr = sf.read('source/assets/resources/a.wav', dtype='float32', always_2d=True)
           sf.write('inputs/reference.wav', x[:sr*5].mean(axis=1), sr, subtype='PCM_16')
           print('source_seconds=65; reference_seconds=5', flush=True)
-          '@ | conda run --no-capture-output -n qwen3-tts python -
+          '@ | Set-Content results/prepare-inputs.py
+          conda run --no-capture-output -n qwen3-tts python results/prepare-inputs.py
           if ($LASTEXITCODE -ne 0) { throw 'Input preparation failed' }
       - name: Build the unchanged parent in Debug
         run: |
@@ -260,7 +261,8 @@ jobs:
           Path('results/summary.json').write_text(json.dumps(rows,indent=2))
           assert all(r['pr']['exit_code']==0 for r in rows), 'A PR long-form conversion failed'
           assert all(r['byte_identical'] is not False for r in rows), 'Seeded outputs changed; inspect saved WAVs and logs'
-          '@ | conda run --no-capture-output -n qwen3-tts python -
+          '@ | Set-Content results/validate-output.py
+          conda run --no-capture-output -n qwen3-tts python results/validate-output.py
           if ($LASTEXITCODE -ne 0) { throw 'Output validation failed' }
           if (!(Test-Path results/summary.json)) { throw 'Validation did not produce a summary' }
       - uses: actions/upload-artifact@v4
