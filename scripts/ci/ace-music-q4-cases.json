@@ -1,0 +1,25 @@
+[
+  {
+    "text": "An English indie pop song with a clear warm lead vocal, acoustic guitar, piano, bass and steady drums. Sing the supplied lyrics in order with verse, chorus and bridge sections. A flowing melody, a consistent mid-tempo groove and a complete musical ending.",
+    "options": {
+      "duration_sec": 90,
+      "seed": 42,
+      "lyrics": "[Verse 1]\nWe left the city just before the dawn\nThe windows open and the radio on\nYou traced a mountain in the morning sky\nAnd watched the last familiar houses drift by\nWe took the road that follows down the stream\nPast sleeping fields that shimmer like a dream\nAnd every turn revealed another view\nA little more of somewhere bright and new\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share\n\n[Verse 2]\nWe found a cafe by the harbor wall\nAnd listened to the distant seagulls call\nYou drew a picture on a paper cup\nThe afternoon was slowly waking up\nWe walked the shoreline as the clouds rolled through\nThe silver ocean turning deeper blue\nAnd when the first stars settled in the night\nWe turned toward home beneath the fading light\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share\n\n[Bridge]\nNothing has to last forever\nFor a moment to be true\nEvery road that brought us closer\nLeft a melody with you\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share\n"
+    },
+    "id": "long_first",
+    "streaming": true,
+    "max_frames": 2250
+  },
+  {
+    "text": "An English indie pop song with a clear warm lead vocal, acoustic guitar, piano, bass and steady drums. Sing the supplied lyrics in order with verse, chorus and bridge sections. A flowing melody, a consistent mid-tempo groove and a complete musical ending.",
+    "options": {
+      "duration_sec": 90,
+      "seed": 42,
+      "lyrics": "[Verse 1]\nWe left the city just before the dawn\nThe windows open and the radio on\nYou traced a mountain in the morning sky\nAnd watched the last familiar houses drift by\nWe took the road that follows down the stream\nPast sleeping fields that shimmer like a dream\nAnd every turn revealed another view\nA little more of somewhere bright and new\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share\n\n[Verse 2]\nWe found a cafe by the harbor wall\nAnd listened to the distant seagulls call\nYou drew a picture on a paper cup\nThe afternoon was slowly waking up\nWe walked the shoreline as the clouds rolled through\nThe silver ocean turning deeper blue\nAnd when the first stars settled in the night\nWe turned toward home beneath the fading light\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share\n\n[Bridge]\nNothing has to last forever\nFor a moment to be true\nEvery road that brought us closer\nLeft a melody with you\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share\n"
+    },
+    "id": "long_repeat",
+    "streaming": true,
+    "max_frames": 2250,
+    "expect": "long_first"
+  }
+]
