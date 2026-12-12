@@ -1,0 +1,32 @@
+name: Anonymous HF download issue 1653
+on:
+  push:
+    branches: [test/issue1653-hf-anonymous]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Anonymous size check and complete model download
+        shell: bash
+        run: |
+          mkdir -p logs "$RUNNER_TEMP/anonymous-home"
+          unset HF_TOKEN HUGGING_FACE_HUB_TOKEN HUGGINGFACE_HUB_TOKEN HF_ENDPOINT AUDIOCPP_HF_BASE_URL
+          export HOME="$RUNNER_TEMP/anonymous-home"
+          export HF_HOME="$RUNNER_TEMP/anonymous-home/hf"
+          curl --version > logs/curl-version.txt
+          date -u > logs/start.txt
+          curl -q --head --location --show-error --silent --connect-timeout 30 --max-time 120 --user-agent 'audio.cpp native model manager/1.0' 'https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/DotTTS-MF-GGUF/dots-tts-mf-q8_0.gguf' > logs/head.txt 2> logs/head-stderr.txt
+          curl -q --location --show-error --silent --fail-with-body --connect-timeout 30 --max-time 360 --user-agent 'audio.cpp native model manager/1.0' --dump-header logs/get-headers.txt --output "$RUNNER_TEMP/dots-tts-mf-q8_0.gguf" --write-out 'http_code=%{http_code}\nsize_download=%{size_download}\ntime_total=%{time_total}\n' 'https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/DotTTS-MF-GGUF/dots-tts-mf-q8_0.gguf' > logs/get-result.txt 2> logs/get-stderr.txt
+          sha256sum "$RUNNER_TEMP/dots-tts-mf-q8_0.gguf" > logs/model-sha256.txt
+          stat -c '%s bytes' "$RUNNER_TEMP/dots-tts-mf-q8_0.gguf" > logs/model-size.txt
+          date -u > logs/end.txt
+      - name: Upload raw logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue1653-anonymous-download
+          path: logs/
