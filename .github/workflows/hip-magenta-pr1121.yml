@@ -1,31 +1,31 @@
-name: ACE Music Q4 HIP validation
+name: ACE Music Q8 HIP validation
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ace-music-q4-hip
+  group: ace-music-q8-hip
   cancel-in-progress: false
 jobs:
   hip:
     runs-on: [self-hosted, linux, devlab-dispatch, strix-halo]
-    timeout-minutes: 35
+    timeout-minutes: 65
     defaults:
       run:
         shell: bash
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
-      SOURCE_REF: 9ab4e8fcc2805b9525dfe24807c79d0b76e9cf58
+      SOURCE_REF: 45f93038851a2acaefc8634b5b6825aab07c6c9e
       MODEL_REV: 4618a1dec5fd54190f878998135d608a9d5e00cb
-      MODEL_SHA: 45ee11e0a8cb5bc0a39dfdeb7da37d93a308182008040de9fc0a68f3fad5410b
+      MODEL_SHA: 3331d5e461c145a51485c94c44be982471baca5c672ef4914790d75a405b06ee
       OMP_NUM_THREADS: '8'
       OPENBLAS_NUM_THREADS: '8'
     steps:
-      - name: Prepare conda and verified runner-local Q4 weights
+      - name: Prepare conda and verified runner-local Q8 weights
         run: |
           set -euo pipefail
           ulimit -c 0
-          work="$RUNNER_TEMP/ace-music-q4-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          work="$RUNNER_TEMP/ace-music-q8-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$work/results"
           echo "ACE_WORK=$work" >> "$GITHUB_ENV"
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci"
@@ -51,7 +51,7 @@ jobs:
             echo 'Using verified runner-local weights' >> "$work/results/model-cache.log"
           else
             curl -fLsS --retry 3 --connect-timeout 30 --max-time 1800 \
-              "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/$MODEL_REV/ace-music-v1-flash-q4_0.gguf" \
+              "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/$MODEL_REV/ace-music-v1-flash-q8_0.gguf" \
               -o "$model.part"
             echo "$MODEL_SHA  $model.part" | sha256sum -c - > "$work/results/model-cache.log"
             mv "$model.part" "$model"
@@ -76,6 +76,12 @@ jobs:
           git -C source checkout --detach FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
           git -C source rev-parse HEAD > results/source.txt
+          cat > results/cases.json <<'JSON'
+          [{"id": "piano_first", "text": "Piano music.", "options": {"duration_sec": 30, "seed": 42}, "streaming": true}, {"id": "piano_repeat", "text": "Piano music.", "options": {"duration_sec": 30, "seed": 42}, "streaming": true}, {"id": "vocal_first", "text": "English indie pop, warm lead vocal, acoustic guitar, piano and steady drums.", "options": {"duration_sec": 30, "seed": 42, "lyrics": "[Verse]\nWe left the city just before the dawn\nThe windows open and the radio on\nWe watched the morning light come through\nAnd every road led back to you\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share"}, "streaming": true}, {"id": "vocal_repeat", "text": "English indie pop, warm lead vocal, acoustic guitar, piano and steady drums.", "options": {"duration_sec": 30, "seed": 42, "lyrics": "[Verse]\nWe left the city just before the dawn\nThe windows open and the radio on\nWe watched the morning light come through\nAnd every road led back to you\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share"}, "streaming": true}]
+          JSON
+          # Log raw inference outputs only. Skip the lifecycle suite's waveform checks.
+          sed -i '103,116d;118,123d;129d;s/"pass " + id/"end " + id/' source/tests/ace_music/lifecycle.cpp
+          cp source/tests/ace_music/lifecycle.cpp results/
           "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
             -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
@@ -97,36 +103,46 @@ jobs:
           cp source/build/debug/CMakeCache.txt results/
           sha256sum source/build/debug/bin/audiocpp_cli > results/binary-sha256.txt
           "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/audiocpp_cli --list-devices --log > results/devices.log 2>&1
-      - name: Run long-form Q4 GGML memory-saver requests
-        timeout-minutes: 22
+      - name: Collect Q8 default HIP streaming runs before and after tiling
+        timeout-minutes: 42
         run: |
           set -euo pipefail
           ulimit -c 0
           cd "$ACE_WORK"
-          curl -fLsS --retry 3 --connect-timeout 30 --max-time 120 \
-            "https://raw.githubusercontent.com/0xShug0/audio.cpp-server-frontends/$GITHUB_SHA/scripts/ci/ace-music-q4-cases.json" \
-            -o cases.json
-          cp cases.json results/
-          timeout 1250 bash -c '
-            for ((sample=0; sample<12000; ++sample)); do
-              date +%s.%N
-              for path in /sys/class/drm/card*/device/mem_info_*; do
-                if [[ -r "$path" ]]; then printf "%s " "$path"; cat "$path"; fi
+          for variant in main tiled; do
+            out="$ACE_WORK/results/$variant"
+            mkdir -p "$out"
+            if [[ "$variant" = tiled ]]; then
+              sed -i 's/if (ctx.backend_type == core::BackendType::Cuda \&\& !config.cuda_cudnn)/if ((ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Hip) \&\& !config.cuda_cudnn)/' source/src/models/ace_music/decoder.cpp
+              git -C source diff -- src/models/ace_music/decoder.cpp > "$out/gate.diff"
+              test -s "$out/gate.diff"
+              "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake --build source/build/debug --target ace_music_lifecycle --parallel 16 > "$out/rebuild.log" 2>&1
+            fi
+            sha256sum source/build/debug/bin/ace_music_lifecycle > "$out/binary.txt"
+            (
+              while true; do
+                date +%s.%N
+                for path in /sys/class/drm/card*/device/mem_info_*; do
+                  if [[ -r "$path" ]]; then printf "%s " "$path"; cat "$path"; fi
+                done
+                sleep 0.1
               done
-              sleep 0.1
-            done
-          ' > results/device-memory.log &
-          sampler=$!
-          trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
-          /usr/bin/time -v -o results/process-time.log \
-            timeout 1200 "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/ace_music_lifecycle \
-            --model "$ACE_MODEL" --cases cases.json --backend hip --decoder-impl ggml --mem-saver \
-            --out-dir results/wavs --log --log-file results/inference.log \
-            > results/inference.stdout 2>&1
+            ) > "$out/device-memory.log" &
+            sampler=$!
+            trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
+            /usr/bin/time -v -o "$out/process-time.log" \
+              timeout 1150 "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/ace_music_lifecycle \
+              --model "$ACE_MODEL" --cases results/cases.json --backend hip \
+              --out-dir "$out/wavs" --log --log-file "$out/inference.log" \
+              > "$out/inference.stdout" 2>&1 || echo "$?" > "$out/exit-code"
+            kill "$sampler" 2>/dev/null || true
+            wait "$sampler" 2>/dev/null || true
+            trap - EXIT
+          done
       - name: Upload raw logs and generated WAVs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ace-music-q4-hip-${{ github.run_id }}
+          name: ace-music-q8-hip-${{ github.run_id }}
           path: ${{ env.ACE_WORK }}/results/
           retention-days: 7
