@@ -9,7 +9,7 @@ permissions:
 jobs:
   reproduce:
     runs-on: [self-hosted, linux, devlab-dispatch, strix-halo]
-    timeout-minutes: 60
+    timeout-minutes: 65
     steps:
       - name: Build Debug Vulkan and collect reproductions
         shell: bash
@@ -68,6 +68,15 @@ jobs:
               assert s.count(statement) == 1
               s = s.replace(statement, statement + '\n            engine::debug::timing_log_scalar("yue2.nar.probe.' + marker + '", 1);')
           p.write_text(s)
+          p = Path("source/external/ggml/src/ggml-vulkan/ggml-vulkan.cpp")
+          s = p.read_text()
+          marker = "    if (path == FA_COOPMAT1 && device->architecture"
+          assert s.count(marker) == 1
+          s = s.replace(marker, '    if (getenv("AUDIOCPP_PROBE_SCALAR_FLASH")) path = FA_SCALAR;\n\n' + marker)
+          marker = "    uint32_t split_kv = KV;"
+          assert s.count(marker) == 1
+          s = s.replace(marker, '    if (N >= 8000) { fprintf(stderr, "yue2.probe.flash_dispatch path=%d rows=%u kv=%u hsk=%u hsv=%u aligned=%d f32acc=%d\\n", int(tuning_params.path), N, KV, HSK, HSV, int(aligned), int(f32acc)); }\n' + marker)
+          p.write_text(s)
           PROBE
           cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g -I$sdk/include" -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yue2 -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
           cmake --build source/build/debug --target audiocpp_cli --parallel 16 >logs/build.log 2>&1
@@ -75,13 +84,16 @@ jobs:
           "$cli" --version >logs/version.txt
           start=$(date --iso-8601=seconds)
           trap 'journalctl -k --since "$start" --no-pager >logs/kernel.log 2>&1 || true' EXIT
-          for variant in full windowed; do
+          for variant in full scalar-flash scalar-all; do
             n=9000
             extra=()
-            if [[ "$variant" == windowed ]]; then extra+=(--session-option yue2.nar_window_frames=2048); fi
+            case "$variant" in
+              scalar-flash) extra=(env AUDIOCPP_PROBE_SCALAR_FLASH=1) ;;
+              scalar-all) extra=(env GGML_VK_DISABLE_COOPMAT=1) ;;
+            esac
             python -c 'import json,random,sys; r=random.Random(1234); print(json.dumps([r.randrange(32768) for _ in range(int(sys.argv[1]))]))' "$n" >"prefix-$n.json"
             rc=0
-            timeout 600 "$cli" --task gen --family yue2 --model "$cache/models/yue2-1680" --backend vulkan --threads 8 --seed 1234 --lyrics "Morning sunlight fills the room." --request-option 'style=English, folk pop' --request-option cot=off --request-option "semantic_prefix_file=$work/prefix-$n.json" --request-option "semantic_min_tokens=$n" --request-option "semantic_max_tokens=$n" "${extra[@]}" --out "case-$variant.wav" --log >"logs/case-$variant.log" 2>&1 || rc=$?
+            timeout 600 "${extra[@]}" "$cli" --task gen --family yue2 --model "$cache/models/yue2-1680" --backend vulkan --threads 8 --seed 1234 --lyrics "Morning sunlight fills the room." --request-option 'style=English, folk pop' --request-option cot=off --request-option "semantic_prefix_file=$work/prefix-$n.json" --request-option "semantic_min_tokens=$n" --request-option "semantic_max_tokens=$n" --out "case-$variant.wav" --log >"logs/case-$variant.log" 2>&1 || rc=$?
             printf '%s\n' "$rc" >"logs/case-$variant.exit"
           done
       - uses: actions/upload-artifact@v4
