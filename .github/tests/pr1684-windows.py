@@ -41,7 +41,7 @@ for label, revision in [('main', 'd6b1e19fcf02f825031b11e610f482010e424bb9'),
     cc = 'clang-cl' if compiler == 'clang-cl' else 'cl'
     run(['cmake', '-S', source / 'external/ggml', '-B', build, '-G', 'Ninja',
          '-DCMAKE_BUILD_TYPE=Debug', '-DBUILD_SHARED_LIBS=OFF', '-DGGML_BUILD_TESTS=ON',
-         '-DGGML_BUILD_EXAMPLES=OFF', '-DGGML_CUDA=OFF', '-DGGML_HIP=OFF',
+         '-DGGML_BUILD_EXAMPLES=OFF', '-DGGML_CCACHE=OFF', '-DMATH_LIBRARY=', '-DGGML_CUDA=OFF', '-DGGML_HIP=OFF',
          '-DGGML_VULKAN=OFF', '-DGGML_OPENMP=OFF', '-DGGML_NATIVE=OFF',
          f'-DCMAKE_C_COMPILER={cc}', f'-DCMAKE_CXX_COMPILER={cc}'], label + '-configure')
     run(['cmake', '--build', build, '--parallel', '8', '--target', 'test-backend-ops'], label + '-build')
