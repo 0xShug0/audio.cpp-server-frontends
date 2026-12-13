@@ -1,0 +1,42 @@
+name: PR1684 Windows timer validation
+on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/pr1684-windows.yml, .github/tests/pr1684-windows.py]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        compiler: [msvc, clang-cl]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/tests
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: d6b1e19fcf02f825031b11e610f482010e424bb9
+          path: source
+          fetch-depth: 0
+          sparse-checkout: external/ggml
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Collect baseline and PR results
+        run: python .github/tests/pr1684-windows.py ${{ matrix.compiler }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr1684-windows-${{ matrix.compiler }}
+          path: results/
+          retention-days: 7
