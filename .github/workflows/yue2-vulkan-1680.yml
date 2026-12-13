@@ -62,10 +62,10 @@ jobs:
           s = p.read_text()
           old = "bool submit = (submitted_nodes >= nodes_per_submit) ||"
           assert s.count(old) == 1
-          s = s.replace(old, 'bool submit = (getenv("AUDIOCPP_PROBE_NODE_SUBMIT") != nullptr) || (submitted_nodes >= nodes_per_submit) ||')
+          s = s.replace(old, 'bool submit = (getenv("AUDIOCPP_PROBE_NODE_SUBMIT") && submitted_nodes >= std::atoi(getenv("AUDIOCPP_PROBE_NODE_SUBMIT"))) || (submitted_nodes >= nodes_per_submit) ||')
           old = "        if (submit && enqueued) {"
           assert s.count(old) == 1
-          s = s.replace(old, old + '\n            if (getenv("AUDIOCPP_PROBE_NODE_SUBMIT")) { ggml_vk_synchronize(ctx); VK_LOG_DEBUG("probe.node_complete " << i << " " << cgraph->nodes[i]->name << " " << ggml_op_name(cgraph->nodes[i]->op)); }')
+          s = s.replace(old, old + '\n            if (getenv("AUDIOCPP_PROBE_NODE_SUBMIT")) { const auto probe_start = std::chrono::steady_clock::now(); ggml_vk_synchronize(ctx); VK_LOG_DEBUG("probe.batch_wait_ms " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-probe_start).count()); VK_LOG_DEBUG("probe.node_complete " << i << " " << cgraph->nodes[i]->name << " " << ggml_op_name(cgraph->nodes[i]->op)); }')
           p.write_text(s)
           PROBE
           cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g -I$sdk/include" -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yue2 -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN_DEBUG=ON -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
@@ -74,17 +74,20 @@ jobs:
           "$cli" --version >logs/version.txt
           start=$(date --iso-8601=seconds)
           trap 'journalctl -k --since "$start" --no-pager >logs/kernel.log 2>&1 || true' EXIT
-          for variant in ar-control ar-full ar-node-submit; do
+          for variant in ar-full ar-batch ar-node-submit; do
             n=8999
             extra=()
             case "$variant" in
-              ar-control) n=4499 ;;
+              ar-batch) extra=(env AUDIOCPP_PROBE_NODE_SUBMIT=12) ;;
               ar-node-submit) extra=(env AUDIOCPP_PROBE_NODE_SUBMIT=1) ;;
             esac
             python -c 'import json,random,sys; r=random.Random(1234); print(json.dumps([r.randrange(32768) for _ in range(int(sys.argv[1]))]))' "$n" >"prefix-$n.json"
+            case_start=$(date --iso-8601=seconds)
             rc=0
             timeout 600 "${extra[@]}" "$cli" --task gen --family yue2 --model "$cache/models/yue2-1680" --backend vulkan --threads 8 --seed 1234 --lyrics "Morning sunlight fills the room." --request-option 'style=English, folk pop' --request-option cot=off --request-option "semantic_prefix_file=$work/prefix-$n.json" --request-option "semantic_min_tokens=$((n+1))" --request-option "semantic_max_tokens=$((n+1))" --request-option guidance_scale=1 --request-option stop_after=semantic --out-dir "case-$variant" --log >"logs/case-$variant.log" 2>&1 || rc=$?
             printf '%s\n' "$rc" >"logs/case-$variant.exit"
+            if [[ -f "case-$variant/semantic.json" ]]; then cp "case-$variant/semantic.json" "logs/case-$variant-semantic.json"; fi
+            journalctl -k --since "$case_start" --no-pager >"logs/kernel-$variant.log" 2>&1 || true
           done
       - uses: actions/upload-artifact@v4
         if: always()
