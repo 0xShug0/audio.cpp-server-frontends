@@ -1,5 +1,9 @@
 name: YuE2 Strix Halo Vulkan prefill
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/yue2-vulkan-1680]
+    paths: [.github/workflows/yue2-vulkan-1680.yml]
 permissions:
   contents: read
 jobs:
