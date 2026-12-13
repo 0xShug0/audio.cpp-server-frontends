@@ -1,0 +1,59 @@
+name: YuE2 Strix Halo Vulkan prefill
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: [self-hosted, linux, devlab-dispatch, strix-halo]
+    timeout-minutes: 60
+    steps:
+      - name: Build Debug Vulkan and collect reproductions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          work=$(mktemp -d)
+          echo "PROBE_DIR=$work" >> "$GITHUB_ENV"
+          cd "$work"
+          mkdir logs
+          uname -a > logs/environment.txt
+          cat /etc/os-release >> logs/environment.txt
+          vulkaninfo --summary >> logs/environment.txt 2>&1 || true
+          cat /sys/module/amdgpu/parameters/lockup_timeout >> logs/environment.txt 2>&1 || true
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci"
+          mkdir -p "$cache/tools"
+          conda="$cache/tools/miniforge3/bin/conda"
+          if [[ ! -x "$conda" ]]; then
+            curl -fL --retry 2 https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh -o miniforge.sh
+            bash miniforge.sh -b -p "$cache/tools/miniforge3"
+          fi
+          envdir="$cache/envs/qwen3-tts"
+          if [[ ! -x "$envdir/bin/python" ]]; then
+            "$conda" create -y -p "$envdir" python=3.12 pip
+          fi
+          source "$cache/tools/miniforge3/etc/profile.d/conda.sh"
+          conda activate "$envdir"
+          python -m pip install cmake ninja huggingface_hub >logs/tools.log 2>&1
+          sha=423d43fc58b0ba993bbf23348b1bf2176c6f9c26
+          curl -fL --retry 2 "https://codeload.github.com/0xShug0/audio.cpp/tar.gz/$sha" -o source.tar.gz
+          mkdir source
+          tar -xf source.tar.gz --strip-components=1 -C source
+          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g" -DAUDIOCPP_MODELS=yue2 -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
+          cmake --build source/build/debug --target audiocpp_cli --parallel 16 >logs/build.log 2>&1
+          hf download audio-cpp/Yue2-3B-GGUF yue2-3b-q8_0.gguf yue2-vae-f16.gguf sidecars/yue2-model-config.json sidecars/yue2-generation-config.json sidecars/yue2-qwen.tiktoken sidecars/yue2-vae-config.json --local-dir "$cache/models/yue2-1680" >logs/download.log 2>&1
+          cli=source/build/debug/bin/audiocpp_cli
+          "$cli" --version >logs/version.txt
+          start=$(date --iso-8601=seconds)
+          trap 'journalctl -k --since "$start" --no-pager >logs/kernel.log 2>&1 || true' EXIT
+          for n in 4500 9000; do
+            python -c 'import json,random,sys; r=random.Random(1234); print(json.dumps([r.randrange(32768) for _ in range(int(sys.argv[1]))]))' "$n" >"prefix-$n.json"
+            rc=0
+            timeout 600 "$cli" --task gen --family yue2 --model "$cache/models/yue2-1680" --backend vulkan --threads 8 --seed 1234 --lyrics "Morning sunlight fills the room." --request-option 'style=English, folk pop' --request-option cot=off --request-option "semantic_prefix_file=$work/prefix-$n.json" --request-option "semantic_min_tokens=$n" --request-option "semantic_max_tokens=$n" --out "case-$n.wav" --log >"logs/case-$n.log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" >"logs/case-$n.exit"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yue2-vulkan-1680-logs
+          path: ${{ env.PROBE_DIR }}/logs/
+          retention-days: 7
