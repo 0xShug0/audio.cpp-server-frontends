@@ -22,7 +22,6 @@ jobs:
           mkdir logs
           uname -a > logs/environment.txt
           cat /etc/os-release >> logs/environment.txt
-          vulkaninfo --summary >> logs/environment.txt 2>&1 || true
           cat /sys/module/amdgpu/parameters/lockup_timeout >> logs/environment.txt 2>&1 || true
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci"
           mkdir -p "$cache/tools"
@@ -38,11 +37,24 @@ jobs:
           source "$cache/tools/miniforge3/etc/profile.d/conda.sh"
           conda activate "$envdir"
           python -m pip install cmake ninja huggingface_hub >logs/tools.log 2>&1
+          mkdir vulkan-debs vulkan-sdk
+          (
+            cd vulkan-debs
+            apt-get download libvulkan-dev libvulkan1 mesa-vulkan-drivers glslc libshaderc1 vulkan-tools
+            for package in *.deb; do dpkg-deb -x "$package" ../vulkan-sdk; done
+          ) >logs/vulkan-setup.log 2>&1
+          sdk="$work/vulkan-sdk/usr"
+          export PATH="$sdk/bin:$PATH"
+          export LD_LIBRARY_PATH="$sdk/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+          radv=$(find "$sdk/share/vulkan/icd.d" -name 'radeon_icd*.json' | head -n 1)
+          python -c 'import json,sys; p=json.load(open(sys.argv[1])); p["ICD"]["library_path"]=sys.argv[2]; print(json.dumps(p))' "$radv" "$sdk/lib/x86_64-linux-gnu/libvulkan_radeon.so" > radv.json
+          export VK_DRIVER_FILES="$work/radv.json"
+          vulkaninfo --summary >>logs/environment.txt 2>&1
           sha=423d43fc58b0ba993bbf23348b1bf2176c6f9c26
           curl -fL --retry 2 "https://codeload.github.com/0xShug0/audio.cpp/tar.gz/$sha" -o source.tar.gz
           mkdir source
           tar -xf source.tar.gz --strip-components=1 -C source
-          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g" -DAUDIOCPP_MODELS=yue2 -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
+          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g" -DAUDIOCPP_MODELS=yue2 -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
           cmake --build source/build/debug --target audiocpp_cli --parallel 16 >logs/build.log 2>&1
           hf download audio-cpp/Yue2-3B-GGUF yue2-3b-q8_0.gguf yue2-vae-f16.gguf sidecars/yue2-model-config.json sidecars/yue2-generation-config.json sidecars/yue2-qwen.tiktoken sidecars/yue2-vae-config.json --local-dir "$cache/models/yue2-1680" >logs/download.log 2>&1
           cli=source/build/debug/bin/audiocpp_cli
