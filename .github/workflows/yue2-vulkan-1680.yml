@@ -40,7 +40,7 @@ jobs:
           mkdir vulkan-debs vulkan-sdk
           (
             cd vulkan-debs
-            apt-get download libvulkan-dev libvulkan1 mesa-vulkan-drivers glslc libshaderc1 vulkan-tools
+            apt-get download libvulkan-dev libvulkan1 mesa-vulkan-drivers glslc libshaderc1 vulkan-tools spirv-headers
             for package in *.deb; do dpkg-deb -x "$package" ../vulkan-sdk; done
           ) >logs/vulkan-setup.log 2>&1
           sdk="$work/vulkan-sdk/usr"
@@ -54,7 +54,7 @@ jobs:
           curl -fL --retry 2 "https://codeload.github.com/0xShug0/audio.cpp/tar.gz/$sha" -o source.tar.gz
           mkdir source
           tar -xf source.tar.gz --strip-components=1 -C source
-          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g" -DAUDIOCPP_MODELS=yue2 -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
+          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g -I$sdk/include" -DAUDIOCPP_MODELS=yue2 -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
           cmake --build source/build/debug --target audiocpp_cli --parallel 16 >logs/build.log 2>&1
           hf download audio-cpp/Yue2-3B-GGUF yue2-3b-q8_0.gguf yue2-vae-f16.gguf sidecars/yue2-model-config.json sidecars/yue2-generation-config.json sidecars/yue2-qwen.tiktoken sidecars/yue2-vae-config.json --local-dir "$cache/models/yue2-1680" >logs/download.log 2>&1
           cli=source/build/debug/bin/audiocpp_cli
