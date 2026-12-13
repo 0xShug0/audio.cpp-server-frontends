@@ -65,7 +65,7 @@ jobs:
           s = s.replace(old, 'bool submit = (getenv("AUDIOCPP_PROBE_NODE_SUBMIT") && submitted_nodes >= std::atoi(getenv("AUDIOCPP_PROBE_NODE_SUBMIT"))) || (submitted_nodes >= nodes_per_submit) ||')
           old = "        if (submit && enqueued) {"
           assert s.count(old) == 1
-          s = s.replace(old, old + '\n            if (getenv("AUDIOCPP_PROBE_NODE_SUBMIT")) { const auto probe_start = std::chrono::steady_clock::now(); ggml_vk_synchronize(ctx); VK_LOG_DEBUG("probe.batch_wait_ms " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-probe_start).count()); VK_LOG_DEBUG("probe.node_complete " << i << " " << cgraph->nodes[i]->name << " " << ggml_op_name(cgraph->nodes[i]->op)); }')
+          s = s.replace(old, old + '\n            if (getenv("AUDIOCPP_PROBE_NODE_SUBMIT")) { const auto probe_start = std::chrono::steady_clock::now(); ggml_vk_synchronize(ctx); const double probe_wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-probe_start).count(); VK_LOG_DEBUG("probe.batch_wait_ms " << probe_wait_ms); VK_LOG_DEBUG("probe.node_complete " << i << " " << cgraph->nodes[i]->name << " " << ggml_op_name(cgraph->nodes[i]->op)); }')
           p.write_text(s)
           PROBE
           cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g -I$sdk/include" -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yue2 -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN_DEBUG=ON -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
