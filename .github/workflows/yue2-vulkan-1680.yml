@@ -58,42 +58,32 @@ jobs:
           python -c 'from huggingface_hub import snapshot_download; import sys; print(snapshot_download(repo_id="audio-cpp/Yue2-3B-GGUF", local_dir=sys.argv[1], allow_patterns=sys.argv[2:]))' "$cache/models/yue2-1680" yue2-3b-q8_0.gguf yue2-vae-f16.gguf sidecars/yue2-model-config.json sidecars/yue2-generation-config.json sidecars/yue2-qwen.tiktoken sidecars/yue2-vae-config.json >logs/download.log 2>&1
           python - <<'PROBE'
           from pathlib import Path
-          p = Path("source/src/models/yue2/nar_runtime.cpp")
-          s = p.read_text()
-          for marker, statement in (
-              ("prefill_complete", "auto ar_state = prefill_state(ar_tokens, prefix.size());"),
-              ("velocity_compute_complete", 'const auto status = core::compute_backend_graph(owner->execution.backend(), graph, nullptr, "yue2.nar.velocity");'),
-              ("velocity_upload_complete", "core::write_tensor_f32(time, time_features);"),
-          ):
-              assert s.count(statement) == 1
-              s = s.replace(statement, statement + '\n            engine::debug::timing_log_scalar("yue2.nar.probe.' + marker + '", 1);')
-          p.write_text(s)
           p = Path("source/external/ggml/src/ggml-vulkan/ggml-vulkan.cpp")
           s = p.read_text()
-          marker = "    if (path == FA_COOPMAT1 && device->architecture"
-          assert s.count(marker) == 1
-          s = s.replace(marker, '    if (getenv("AUDIOCPP_PROBE_SCALAR_FLASH")) path = FA_SCALAR;\n\n' + marker)
-          marker = "    uint32_t split_kv = KV;"
-          assert s.count(marker) == 1
-          s = s.replace(marker, '    if (N >= 8000) { fprintf(stderr, "yue2.probe.flash_dispatch path=%d rows=%u kv=%u hsk=%u hsv=%u aligned=%d f32acc=%d\\n", int(tuning_params.path), N, KV, HSK, HSV, int(aligned), int(f32acc)); }\n' + marker)
+          old = "bool submit = (submitted_nodes >= nodes_per_submit) ||"
+          assert s.count(old) == 1
+          s = s.replace(old, 'bool submit = (getenv("AUDIOCPP_PROBE_NODE_SUBMIT") != nullptr) || (submitted_nodes >= nodes_per_submit) ||')
+          old = "        if (submit && enqueued) {"
+          assert s.count(old) == 1
+          s = s.replace(old, old + '\n            if (getenv("AUDIOCPP_PROBE_NODE_SUBMIT")) { ggml_vk_synchronize(ctx); VK_LOG_DEBUG("probe.node_complete " << i << " " << cgraph->nodes[i]->name << " " << ggml_op_name(cgraph->nodes[i]->op)); }')
           p.write_text(s)
           PROBE
-          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g -I$sdk/include" -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yue2 -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
+          cmake -S source -B source/build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O3 -g -I$sdk/include" -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yue2 -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY="$sdk/lib/x86_64-linux-gnu/libvulkan.so" -DVulkan_GLSLC_EXECUTABLE="$sdk/bin/glslc" -DGGML_VULKAN_DEBUG=ON -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_HIP=OFF >logs/configure.log 2>&1
           cmake --build source/build/debug --target audiocpp_cli --parallel 16 >logs/build.log 2>&1
           cli=source/build/debug/bin/audiocpp_cli
           "$cli" --version >logs/version.txt
           start=$(date --iso-8601=seconds)
           trap 'journalctl -k --since "$start" --no-pager >logs/kernel.log 2>&1 || true' EXIT
-          for variant in full scalar-flash scalar-all; do
-            n=9000
+          for variant in ar-control ar-full ar-node-submit; do
+            n=8999
             extra=()
             case "$variant" in
-              scalar-flash) extra=(env AUDIOCPP_PROBE_SCALAR_FLASH=1) ;;
-              scalar-all) extra=(env GGML_VK_DISABLE_COOPMAT=1) ;;
+              ar-control) n=4499 ;;
+              ar-node-submit) extra=(env AUDIOCPP_PROBE_NODE_SUBMIT=1) ;;
             esac
             python -c 'import json,random,sys; r=random.Random(1234); print(json.dumps([r.randrange(32768) for _ in range(int(sys.argv[1]))]))' "$n" >"prefix-$n.json"
             rc=0
-            timeout 600 "${extra[@]}" "$cli" --task gen --family yue2 --model "$cache/models/yue2-1680" --backend vulkan --threads 8 --seed 1234 --lyrics "Morning sunlight fills the room." --request-option 'style=English, folk pop' --request-option cot=off --request-option "semantic_prefix_file=$work/prefix-$n.json" --request-option "semantic_min_tokens=$n" --request-option "semantic_max_tokens=$n" --out "case-$variant.wav" --log >"logs/case-$variant.log" 2>&1 || rc=$?
+            timeout 600 "${extra[@]}" "$cli" --task gen --family yue2 --model "$cache/models/yue2-1680" --backend vulkan --threads 8 --seed 1234 --lyrics "Morning sunlight fills the room." --request-option 'style=English, folk pop' --request-option cot=off --request-option "semantic_prefix_file=$work/prefix-$n.json" --request-option "semantic_min_tokens=$((n+1))" --request-option "semantic_max_tokens=$((n+1))" --request-option guidance_scale=1 --request-option stop_after=semantic --out-dir "case-$variant" --log >"logs/case-$variant.log" 2>&1 || rc=$?
             printf '%s\n' "$rc" >"logs/case-$variant.exit"
           done
       - uses: actions/upload-artifact@v4
