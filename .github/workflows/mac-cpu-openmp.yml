@@ -1,4 +1,4 @@
-name: macOS CPU OpenMP comparison
+name: macOS CPU inference thread comparison
 on:
   push:
     branches: [hip-test]
@@ -15,36 +15,49 @@ jobs:
           repository: 0xShug0/audio.cpp
           ref: 0dfe49b872a682e320bdacb0e6cce1a2aa42a5f5
           persist-credentials: false
-      - name: Prepare Apple Clang and libomp
+      - name: Configure CPU Debug
         run: |
           mkdir logs
           sysctl hw.logicalcpu hw.physicalcpu hw.memsize | tee logs/host.txt
           clang --version | tee -a logs/host.txt
-          brew list --versions libomp || HOMEBREW_NO_AUTO_UPDATE=1 brew install libomp
-          brew list --versions libomp | tee -a logs/host.txt
-      - name: Build and run the four CPU tests
-        run: |
+          cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DAUDIOCPP_VERSION=ci \
+            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
+            -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF \
+            -DENGINE_BUILD_TESTS=ON -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=irodori_tts \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee logs/config.log
+          cp build/debug/compile_commands.json logs/
+          cat > "$RUNNER_TEMP/run-tests.sh" <<'SH'
           set -eo pipefail
-          for omp in ON OFF; do
-            cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DAUDIOCPP_VERSION=ci \
-              -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
-              -DENGINE_ENABLE_OPENMP=$omp -DGGML_OPENMP=$omp -DOpenMP_ROOT="$(brew --prefix libomp)" \
-              -DENGINE_BUILD_TESTS=ON -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=irodori_tts \
-              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee logs/config-$omp.log
-            cp build/debug/compile_commands.json logs/commands-$omp.json
-            cmake --build build/debug --parallel "$(sysctl -n hw.logicalcpu)" --target \
-              dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test 2>&1 | tee logs/build-$omp.log
-            for jobs in 4 1; do
-              ctest --test-dir build/debug --parallel "$jobs" --timeout 1200 --no-tests=error \
-                -R '^(dit_runtime|rope_transformer_encoder|moe_engine|t5_encoder_runtime)_test$' \
-                --output-on-failure 2>&1 | tee logs/ctest-$omp-$jobs.log
-              cp build/debug/Testing/Temporary/LastTest.log logs/last-$omp-$jobs.log
-              cp build/debug/dit_runtime_test.log logs/dit-$omp-$jobs.log
-              cp build/debug/t5_encoder_runtime_test.log logs/t5-$omp-$jobs.log
-            done
-          done
+          n=$1
+          files=(tests/unittests/test_{dit_runtime,rope_transformer_encoder,moe_engine,t5_encoder_runtime}.cpp)
+          git restore -- "${files[@]}"
+          if [[ "$n" != 8 ]]; then
+            sed -i '' -e "s/BackendType::Cpu, 0, 8}/BackendType::Cpu, 0, $n}/g" \
+              -e "s/\.threads = 8;/.threads = $n;/g" "${files[@]}"
+          fi
+          git diff -- "${files[@]}" > "logs/threads-$n.diff"
+          cmake --build build/debug --parallel "$(sysctl -n hw.logicalcpu)" --target \
+            dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test 2>&1 | tee logs/build-$n.log
+          ctest --test-dir build/debug --parallel 4 --timeout 1200 --no-tests=error \
+            -R '^(dit_runtime|rope_transformer_encoder|moe_engine|t5_encoder_runtime)_test$' \
+            --output-on-failure 2>&1 | tee logs/ctest-$n.log
+          cp build/debug/Testing/Temporary/LastTest.log logs/last-$n.log
+          cp build/debug/dit_runtime_test.log logs/dit-$n.log
+          cp build/debug/t5_encoder_runtime_test.log logs/t5-$n.log
+          SH
+      - name: One inference thread per test
+        run: bash "$RUNNER_TEMP/run-tests.sh" 1
+      - name: Two inference threads per test
+        run: bash "$RUNNER_TEMP/run-tests.sh" 2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-cpu-openmp
+          name: mac-cpu-threads-1-2
+          path: logs/
+      - name: Eight inference threads per test (baseline)
+        run: bash "$RUNNER_TEMP/run-tests.sh" 8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-cpu-threads-all
           path: logs/
