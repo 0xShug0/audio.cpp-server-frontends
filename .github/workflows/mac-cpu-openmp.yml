@@ -23,23 +23,24 @@ jobs:
           cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DAUDIOCPP_VERSION=ci \
             -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
             -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF \
-            -DENGINE_BUILD_TESTS=ON -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=irodori_tts \
+            -DENGINE_BUILD_TESTS=ON -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS="irodori_tts;dettato;fish_drama3;yue2;nemotron_3_diar" \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee logs/config.log
           cp build/debug/compile_commands.json logs/
           cat > "$RUNNER_TEMP/run-tests.sh" <<'SH'
           set -eo pipefail
           n=$1
-          files=(tests/unittests/test_{dit_runtime,rope_transformer_encoder,moe_engine,t5_encoder_runtime}.cpp)
+          files=(tests/unittests/test_dit_runtime.cpp tests/unittests/test_rope_transformer_encoder.cpp tests/unittests/test_moe_engine.cpp tests/unittests/test_t5_encoder_runtime.cpp tests/dettato/gru_test.cpp tests/unittests/test_device_denoiser_runtime.cpp tests/unittests/test_gated_delta_net_module.cpp tests/unittests/test_encoder_modules.cpp tests/unittests/test_moe_engine_math.cpp tests/unittests/test_moe_prepared_graph.cpp tests/unittests/test_prepared_graph.cpp tests/unittests/test_hift_vocoder_direct.cpp tests/unittests/test_moe_engine_composition.cpp tests/yue2/nar_conditioning_test.cpp tests/unittests/test_conv1d_pertap_fast_path.cpp)
           git restore -- "${files[@]}"
-          if [[ "$n" != 8 ]]; then
-            sed -i '' -e "s/BackendType::Cpu, 0, 8}/BackendType::Cpu, 0, $n}/g" \
-              -e "s/\.threads = 8;/.threads = $n;/g" "${files[@]}"
+          if [[ "$n" != original ]]; then
+            sed -E -i '' -e "s/(BackendType::Cpu|backend_type|backend|type), 0, [48]([}])/\\1, 0, $n\\2/g" \
+              -e "s/\.threads = [48];/.threads = $n;/g" \
+              -e "s/cpu_set_n_threads\(cpu.get\(\), 4\)/cpu_set_n_threads(cpu.get(), $n)/g" "${files[@]}"
           fi
           git diff -- "${files[@]}" > "logs/threads-$n.diff"
           cmake --build build/debug --parallel "$(sysctl -n hw.logicalcpu)" --target \
-            dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test 2>&1 | tee logs/build-$n.log
+            dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test dettato_gru_test device_denoiser_runtime_test gated_delta_net_module_test encoder_module_test moe_engine_math_test moe_prepared_graph_test prepared_graph_test hift_vocoder_direct_test streaming_linear_resampler_test audio_dsp_test fish_drama3_sampler_test moe_engine_composition_test yue2_nar_conditioning_test conv1d_pertap_fast_path_test nemotron_3_diar_offline_feature_block_test conv1d_direct_test 2>&1 | tee logs/build-$n.log
           ctest --test-dir build/debug --parallel 4 --timeout 1200 --no-tests=error \
-            -R '^(dit_runtime|rope_transformer_encoder|moe_engine|t5_encoder_runtime)_test$' \
+            -R '^(dit_runtime_test|rope_transformer_encoder_test|moe_engine_test|t5_encoder_runtime_test|dettato_gru_test|device_denoiser_runtime_test|gated_delta_net_module_test|encoder_module_test|moe_engine_math_test|moe_prepared_graph_test|prepared_graph_test|hift_vocoder_direct_test|streaming_linear_resampler_test|audio_dsp_test|fish_drama3_sampler_test|moe_engine_composition_test|yue2_nar_conditioning_test|conv1d_pertap_fast_path_test|nemotron_3_diar_offline_feature_block_test|conv1d_direct_test)$' \
             --output-on-failure 2>&1 | tee logs/ctest-$n.log
           cp build/debug/Testing/Temporary/LastTest.log logs/last-$n.log
           cp build/debug/dit_runtime_test.log logs/dit-$n.log
@@ -54,8 +55,8 @@ jobs:
         with:
           name: mac-cpu-threads-1-2
           path: logs/
-      - name: Eight inference threads per test (baseline)
-        run: bash "$RUNNER_TEMP/run-tests.sh" 8
+      - name: Original thread settings (baseline)
+        run: bash "$RUNNER_TEMP/run-tests.sh" original
       - uses: actions/upload-artifact@v4
         if: always()
         with:
