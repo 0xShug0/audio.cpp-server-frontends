@@ -15,12 +15,17 @@ jobs:
         shell: bash
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
-      SOURCE_REF: 45f93038851a2acaefc8634b5b6825aab07c6c9e
-      MODEL_REV: 4618a1dec5fd54190f878998135d608a9d5e00cb
-      MODEL_SHA: 3331d5e461c145a51485c94c44be982471baca5c672ef4914790d75a405b06ee
+      SOURCE_REF: 9f1da8d30f7a55fd6e670cee19c5116dd275c260
+      MODEL_REV: 2c9cc74e20cafc4be09fbff9198e2bbfd3f7a925
+      MODEL_SHA: ba4214d5165a7868c36971936d96da79d521d120c6bbadaa79bf7952400ea485
       OMP_NUM_THREADS: '8'
       OPENBLAS_NUM_THREADS: '8'
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ace-hip-implicit.patch
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Prepare conda and verified runner-local Q8 weights
         run: |
           set -euo pipefail
@@ -76,12 +81,8 @@ jobs:
           git -C source checkout --detach FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
           git -C source rev-parse HEAD > results/source.txt
-          cat > results/cases.json <<'JSON'
-          [{"id": "piano_first", "text": "Piano music.", "options": {"duration_sec": 30, "seed": 42}, "streaming": true}, {"id": "piano_repeat", "text": "Piano music.", "options": {"duration_sec": 30, "seed": 42}, "streaming": true}, {"id": "vocal_first", "text": "English indie pop, warm lead vocal, acoustic guitar, piano and steady drums.", "options": {"duration_sec": 30, "seed": 42, "lyrics": "[Verse]\nWe left the city just before the dawn\nThe windows open and the radio on\nWe watched the morning light come through\nAnd every road led back to you\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share"}, "streaming": true}, {"id": "vocal_repeat", "text": "English indie pop, warm lead vocal, acoustic guitar, piano and steady drums.", "options": {"duration_sec": 30, "seed": 42, "lyrics": "[Verse]\nWe left the city just before the dawn\nThe windows open and the radio on\nWe watched the morning light come through\nAnd every road led back to you\n\n[Chorus]\nKeep the light beside the water\nKeep the music in the air\nWe can find a little wonder\nIn the ordinary things we share"}, "streaming": true}]
-          JSON
-          # Log raw inference outputs only. Skip the lifecycle suite's waveform checks.
-          sed -i '103,116d;118,123d;129d;s/"pass " + id/"end " + id/' source/tests/ace_music/lifecycle.cpp
-          cp source/tests/ace_music/lifecycle.cpp results/
+          cp "$GITHUB_WORKSPACE/ace-hip-implicit.patch" results/
+          git -C source apply "$ACE_WORK/results/ace-hip-implicit.patch"
           "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
             -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
@@ -94,35 +95,44 @@ jobs:
             -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF \
             -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON -DGGML_HIP_GRAPHS=ON \
             -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=ace_music' \
-            -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=ON \
+            -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF \
             -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF \
             -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \
             2>&1 | tee results/configure.log
-          "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake --build source/build/debug --target audiocpp_cli ace_music_lifecycle --parallel 16 \
+          "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake --build source/build/debug --target audiocpp_cli --parallel 16 \
             2>&1 | tee results/build.log
           cp source/build/debug/CMakeCache.txt results/
           sha256sum source/build/debug/bin/audiocpp_cli > results/binary-sha256.txt
           "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/audiocpp_cli --list-devices --log > results/devices.log 2>&1
-      - name: Collect Q8 default HIP streaming runs before and after tiling
-        timeout-minutes: 42
+      - name: Collect Q8 HIP convolution A/B/B/A
+        timeout-minutes: 35
         run: |
           set -euo pipefail
           ulimit -c 0
           cd "$ACE_WORK"
-          for variant in main tiled; do
+          cat > results/lyrics.txt <<'LYRICS'
+          [Verse]
+          We left the city just before the dawn
+          The windows open and the radio on
+          We watched the morning light come through
+          And every road led back to you
+
+          [Chorus]
+          Keep the light beside the water
+          Keep the music in the air
+          We can find a little wonder
+          In the ordinary things we share
+          LYRICS
+          for variant in off1 on1 on2 off2; do
             out="$ACE_WORK/results/$variant"
             mkdir -p "$out"
-            if [[ "$variant" = tiled ]]; then
-              sed -i 's/if (ctx.backend_type == core::BackendType::Cuda \&\& !config.cuda_cudnn)/if ((ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Hip) \&\& !config.cuda_cudnn)/' source/src/models/ace_music/decoder.cpp
-              git -C source diff -- src/models/ace_music/decoder.cpp > "$out/gate.diff"
-              test -s "$out/gate.diff"
-              "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake --build source/build/debug --target ace_music_lifecycle --parallel 16 > "$out/rebuild.log" 2>&1
-            fi
-            sha256sum source/build/debug/bin/ace_music_lifecycle > "$out/binary.txt"
+            enabled=false
+            if [[ "$variant" == on* ]]; then enabled=true; fi
+            sha256sum source/build/debug/bin/audiocpp_cli > "$out/binary.txt"
             (
-              while true; do
+              for ((i=0; i<4800; i++)); do
                 date +%s.%N
-                for path in /sys/class/drm/card*/device/mem_info_*; do
+                for path in /sys/class/drm/card*/device/mem_info_{vram,gtt}_used; do
                   if [[ -r "$path" ]]; then printf "%s " "$path"; cat "$path"; fi
                 done
                 sleep 0.1
@@ -131,10 +141,13 @@ jobs:
             sampler=$!
             trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
             /usr/bin/time -v -o "$out/process-time.log" \
-              timeout 1150 "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/ace_music_lifecycle \
-              --model "$ACE_MODEL" --cases results/cases.json --backend hip \
-              --out-dir "$out/wavs" --log --log-file "$out/inference.log" \
-              > "$out/inference.stdout" 2>&1 || echo "$?" > "$out/exit-code"
+              timeout -k 10 450 "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/audiocpp_cli \
+              --model "$ACE_MODEL" --backend hip --threads 8 --family ace_music --task gen --mode offline \
+              --text "English indie pop, warm lead vocal, acoustic guitar, piano and steady drums." \
+              --request-option "lyrics=$(cat results/lyrics.txt)" --seed 42 --request-option duration_sec=30 \
+              --request-option num_inference_steps=15 --request-option sampler_mode=ab3 \
+              --session-option "decoder_implicit_gemm=$enabled" --session-option kv_cache_alignment=1 \
+              --out "$out/song.wav" --log > "$out/inference.log" 2>&1
             kill "$sampler" 2>/dev/null || true
             wait "$sampler" 2>/dev/null || true
             trap - EXIT
