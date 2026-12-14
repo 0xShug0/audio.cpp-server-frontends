@@ -12,7 +12,7 @@ index 2257d6694..4b5864dfa 100644
      GGML_API void ggml_conv_2d_direct_set_cudnn_bias(struct ggml_tensor * tensor, struct ggml_tensor * bias);
  
 diff --git a/external/ggml/src/ggml-cuda/conv2d.cu b/external/ggml/src/ggml-cuda/conv2d.cu
-index 481c8dbac..74167e4b9 100644
+index 481c8dbac..639938955 100644
 --- a/external/ggml/src/ggml-cuda/conv2d.cu
 +++ b/external/ggml/src/ggml-cuda/conv2d.cu
 @@ -252,6 +252,229 @@ static void conv2d_cudnn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
@@ -336,7 +336,7 @@ index 15f64c87a..1bf8c0dfd 100644
      GGML_ASSERT(tensor && tensor->op == GGML_OP_CONV_2D);
      ggml_set_op_params_i32(tensor, 7, 1);
 diff --git a/include/engine/framework/modules/conv_modules.h b/include/engine/framework/modules/conv_modules.h
-index 0cc04f040..e62889496 100644
+index 0cc04f040..b6016fdb6 100644
 --- a/include/engine/framework/modules/conv_modules.h
 +++ b/include/engine/framework/modules/conv_modules.h
 @@ -81,7 +81,7 @@ struct Conv2dConfig {
@@ -344,7 +344,7 @@ index 0cc04f040..e62889496 100644
      // Metal: FP32 per-tap GEMMs avoid materializing large im2col buffers.
      bool metal_per_tap = false;
 -    // Opt-in Metal F32 implicit MMA, IC divisible by 32; other cases retain the existing path.
-+    // Opt-in implicit GEMM for Vulkan, CUDA with F16 weights, or Metal with IC divisible by 32.
++    // Opt-in implicit GEMM for Vulkan, CUDA/HIP with F16 weights, or Metal with IC divisible by 32.
      bool implicit_gemm = false;
      // Channel-fast lowering for ChannelsLast activations, where supported.
      Conv2dImpl impl = Conv2dImpl::Default;
@@ -389,7 +389,7 @@ index 2d5a31c0a..f55762b72 100644
  
  private:
 diff --git a/model_specs/ace_music.json b/model_specs/ace_music.json
-index f464016aa..1b9f971de 100644
+index f464016aa..03167da23 100644
 --- a/model_specs/ace_music.json
 +++ b/model_specs/ace_music.json
 @@ -92,6 +92,21 @@
@@ -399,7 +399,7 @@ index f464016aa..1b9f971de 100644
 +      {
 +        "name": "kv_cache_alignment",
 +        "type": "int",
-+        "description": "AR KV cache capacity alignment in tokens. Defaults to 256 on CUDA for grouped flash attention and 1 elsewhere. Set 1 to disable padding. Padding can change generated tokens.",
++        "description": "AR KV cache capacity alignment in tokens. Defaults to 256 on CUDA/HIP for grouped flash attention and 1 elsewhere. Set 1 to disable padding. Padding can change generated tokens.",
 +        "required": false,
 +        "min": 1,
 +        "max": 24576
@@ -407,7 +407,7 @@ index f464016aa..1b9f971de 100644
 +      {
 +        "name": "decoder_implicit_gemm",
 +        "type": "bool",
-+        "description": "Use implicit GEMM for GGML decoder convolutions on Vulkan and on CUDA with FP16 weights. decoder_direct_output_conv takes precedence for the final layer.",
++        "description": "Use implicit GEMM for GGML decoder convolutions on Vulkan and on CUDA/HIP with FP16 weights. decoder_direct_output_conv takes precedence for the final layer.",
 +        "default": true,
 +        "required": false
 +      },
@@ -419,12 +419,12 @@ index f464016aa..1b9f971de 100644
          "name": "exec_plan",
          "type": "string",
 -        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
-+        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. text_embedding.backend defaults to cpu on CUDA and follows the text encoder elsewhere. It may be cpu or match the text encoder backend. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
++        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. text_embedding.backend defaults to cpu on CUDA/HIP and follows the text encoder elsewhere. It may be cpu or match the text encoder backend. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
          "default": "{}",
          "required": false
        }
 diff --git a/src/framework/modules/conv_modules.cpp b/src/framework/modules/conv_modules.cpp
-index 20d2d083a..64fc59884 100644
+index 20d2d083a..8e323046a 100644
 --- a/src/framework/modules/conv_modules.cpp
 +++ b/src/framework/modules/conv_modules.cpp
 @@ -706,15 +706,23 @@ core::TensorValue Conv2dModule::build(
@@ -432,23 +432,25 @@ index 20d2d083a..64fc59884 100644
      const auto height = output_shape.dims[2];
      const auto width = output_shape.dims[3];
 -    if (config_.implicit_gemm && ctx.backend_type == core::BackendType::Metal &&
-+    const bool cuda_implicit = config_.implicit_gemm && (ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Hip);
-+    if (cuda_implicit && (config_.cuda_cudnn || input.type != GGML_TYPE_F32 || weights.weight.type != GGML_TYPE_F16)) {
-+        throw std::invalid_argument("CUDA implicit GEMM requires F32 activations and F16 weights");
-+    }
-+    if (cuda_implicit || (config_.implicit_gemm && ctx.backend_type == core::BackendType::Metal &&
-         input.type == GGML_TYPE_F32 &&
-         (weights.weight.type == GGML_TYPE_F32 || weights.weight.type == GGML_TYPE_F16) &&
+-        input.type == GGML_TYPE_F32 &&
+-        (weights.weight.type == GGML_TYPE_F32 || weights.weight.type == GGML_TYPE_F16) &&
 -        config_.in_channels % 32 == 0 && !config_.cuda_cudnn) {
-+        config_.in_channels % 32 == 0 && !config_.cuda_cudnn)) {
++    const bool cuda_hip = core::uses_ggml_cuda_or_hip_backend(ctx.backend_type);
++    const bool metal_implicit = ctx.backend_type == core::BackendType::Metal && !config_.cuda_cudnn &&
++        config_.in_channels % 32 == 0 && input.type == GGML_TYPE_F32 && (weights.weight.type == GGML_TYPE_F32 || weights.weight.type == GGML_TYPE_F16);
++    if (config_.implicit_gemm && (cuda_hip || metal_implicit)) {
++        if (config_.cuda_cudnn)
++            throw std::invalid_argument("Implicit GEMM and cuDNN cannot be selected together");
++        if (cuda_hip && (input.type != GGML_TYPE_F32 || weights.weight.type != GGML_TYPE_F16))
++            throw std::invalid_argument("CUDA/HIP implicit GEMM requires F32 activations and F16 weights");
          auto * w = regular_conv_weight(ctx, weights.weight, "Conv2dModule").tensor;
 -        auto * result = ggml_conv_2d_direct(ctx.ggml, w, input.tensor,
-+        auto * x = cuda_implicit ? tensor_layout::ensure_contiguous_layout_if_needed(ctx, input).tensor : input.tensor;
++        auto * x = cuda_hip ? tensor_layout::ensure_contiguous_layout_if_needed(ctx, input).tensor : input.tensor;
 +        auto * result = ggml_conv_2d_direct(ctx.ggml, w, x,
              config_.stride_width, config_.stride_height, config_.padding_width, config_.padding_height,
              config_.dilation_width, config_.dilation_height);
 -        ggml_conv_2d_direct_set_metal_implicit(ctx.ggml, result);
-+        if (cuda_implicit)
++        if (cuda_hip)
 +            ggml_conv_2d_direct_set_cuda_implicit(result);
 +        else
 +            ggml_conv_2d_direct_set_metal_implicit(ctx.ggml, result);
@@ -513,7 +515,7 @@ index d2e084730..88f7c8ca6 100644
            lm_head_(execution, weights_, config_, graph_arena_bytes) {
          if (config_.decode_cache_steps <= 0) {
 diff --git a/src/models/ace_music/decoder.cpp b/src/models/ace_music/decoder.cpp
-index 8f14fd1cd..a31946580 100644
+index 8f14fd1cd..ed278fcf2 100644
 --- a/src/models/ace_music/decoder.cpp
 +++ b/src/models/ace_music/decoder.cpp
 @@ -38,6 +38,7 @@ public:
@@ -544,7 +546,7 @@ index 8f14fd1cd..a31946580 100644
          config.implicit_gemm = ctx.backend_type == core::BackendType::Metal;
          if (direct_output_conv && weights.weight.tensor == output.weight.tensor) {
              config.impl = modules::Conv2dImpl::Direct;
-@@ -154,7 +154,13 @@ public:
+@@ -154,7 +154,12 @@ public:
                  weights.weight.type), GGML_TYPE_F32), x.shape, GGML_TYPE_F32);
              return modules::Conv2dModule(config).build(ctx, x, weights);
          }
@@ -554,12 +556,11 @@ index 8f14fd1cd..a31946580 100644
 +            config.implicit_gemm = true;
 +            return modules::Conv2dModule(config).build(ctx, x, weights);
 +        }
-+        if ((ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Hip ||
-+             ctx.backend_type == core::BackendType::Vulkan) && !config.cuda_cudnn) {
++        if ((core::uses_ggml_cuda_or_hip_backend(ctx.backend_type) || ctx.backend_type == core::BackendType::Vulkan) && !config.cuda_cudnn) {
              // Bound im2col storage without changing the decoder's audio windows.
              constexpr int64_t column_budget = 256 * 1024 * 1024;
              const auto row_bytes = x.shape.dims[3] * config.in_channels *
-@@ -334,8 +340,8 @@ public:
+@@ -334,8 +339,8 @@ public:
  };
  
  Decoder::Decoder(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets, DecoderImpl implementation,
@@ -571,7 +572,7 @@ index 8f14fd1cd..a31946580 100644
  void Decoder::decode(const std::vector<float> & latent, int64_t start_sample,
                       const std::function<void(const std::vector<float> &)> & emit) {
 diff --git a/src/models/ace_music/session.cpp b/src/models/ace_music/session.cpp
-index 1f3f85a8b..adda0aeb6 100644
+index 1f3f85a8b..528399d53 100644
 --- a/src/models/ace_music/session.cpp
 +++ b/src/models/ace_music/session.cpp
 @@ -20,6 +20,7 @@
@@ -604,21 +605,22 @@ index 1f3f85a8b..adda0aeb6 100644
          std::vector<int32_t> generated;
          std::mt19937 random(static_cast<uint32_t>(seed));
          sampling::HfSamplingOptions options;
-@@ -122,6 +129,13 @@ public:
+@@ -122,6 +129,14 @@ public:
      void prepare(const runtime::SessionPreparationRequest &) override {
          if (!lm_) {
              auto & execution = execution_context();
 +            // BackendType::Cuda also covers MUSA, which does not build the CUDA kernels.
-+            const bool cuda = execution.backend_type() == core::BackendType::Cuda &&
-+                std::string_view(ggml_backend_name(execution.backend())).rfind("CUDA", 0) == 0;
++            const bool cuda_hip = execution.backend_type() == core::BackendType::Hip ||
++                (execution.backend_type() == core::BackendType::Cuda &&
++                 std::string_view(ggml_backend_name(execution.backend())).rfind("CUDA", 0) == 0);
 +            kv_cache_alignment_ = runtime::parse_positive_i64_option(
-+                options().options, {"kv_cache_alignment"}, cuda ? 256 : 1);
++                options().options, {"kv_cache_alignment"}, cuda_hip ? 256 : 1);
 +            if (kv_cache_alignment_ > 24576)
 +                throw std::invalid_argument("ACE Music kv_cache_alignment must not exceed 24576");
              const auto llm_storage = assets::parse_tensor_storage_type(
                  runtime::find_option(options().options, {"llm_weight_type"}).value_or("native"));
              const auto dit_storage = assets::parse_tensor_storage_type(
-@@ -143,9 +157,13 @@ public:
+@@ -143,9 +158,14 @@ public:
                                                 {"ane", {core::BackendType::Metal}, {}, {}, {}},
  #endif
                                                 }},
@@ -626,19 +628,20 @@ index 1f3f85a8b..adda0aeb6 100644
                   {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
              const auto mem_saver = runtime::parse_bool_option(
                  runtime::find_option(options().options, {"mem_saver"}).value_or("false"), "mem_saver");
-+            const auto implicit_gemm = runtime::parse_bool_option(
++            const bool implicit_gemm = runtime::parse_bool_option(
 +                runtime::find_option(options().options, {"decoder_implicit_gemm"}).value_or("true"),
-+                "decoder_implicit_gemm");
++                "decoder_implicit_gemm") &&
++                (cuda_hip || execution.backend_type() == core::BackendType::Vulkan);
              const auto direct_output_conv = runtime::parse_bool_option(
                  runtime::find_option(options().options, {"decoder_direct_output_conv"}).value_or("false"),
                  "decoder_direct_output_conv");
-@@ -156,17 +174,24 @@ public:
+@@ -156,17 +176,24 @@ public:
              std::unique_ptr<core::ExecutionContext> encoder_execution;
              const auto encoder_backend = mem_saver ? core::BackendType::Cpu :
                  plan.at("text_encoder").backend.value_or(execution.backend_type());
 -            if (encoder_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
 +            const auto embedding_backend = plan.at("text_embedding").backend.value_or(
-+                cuda ? core::BackendType::Cpu : encoder_backend);
++                cuda_hip ? core::BackendType::Cpu : encoder_backend);
 +            if (embedding_backend != encoder_backend && embedding_backend != core::BackendType::Cpu)
 +                throw std::invalid_argument("ACE Music text_embedding.backend must match the text encoder or be cpu");
 +            if (embedding_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
@@ -656,7 +659,7 @@ index 1f3f85a8b..adda0aeb6 100644
                  plan.at("decoder").impl == "ane" ? DecoderImpl::Ane :
 -                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames, direct_output_conv, vae_storage);
 +                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml,
-+                tile_frames, direct_output_conv, vae_storage, implicit_gemm && (cuda || execution.backend_type() == core::BackendType::Hip || execution.backend_type() == core::BackendType::Vulkan));
++                tile_frames, direct_output_conv, vae_storage, implicit_gemm);
              silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
              sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
                  execution.config().device, "ace_music.rng", "ACE Music",
