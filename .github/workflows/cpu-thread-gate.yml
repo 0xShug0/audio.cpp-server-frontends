@@ -1,0 +1,53 @@
+name: Verify CPU unit test thread settings
+on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/cpu-thread-gate.yml]
+permissions:
+  contents: read
+jobs:
+  cpu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: 78c1c3b38c9d7cfba6ad8865f6826bc782e3ecf1
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Configure CPU Debug
+        run: |
+          mkdir logs
+          git rev-parse HEAD > logs/revision.txt
+          cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAUDIOCPP_VERSION=ci \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DENGINE_BUILD_TESTS=ON \
+            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF -DENGINE_ENABLE_METAL=OFF \
+            -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DAUDIOCPP_STATIC_ESPEAK=OFF \
+            -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=irodori_tts;dettato;fish_drama3;yue2;nemotron_3_diar' 2>&1 | tee logs/config.log
+          cp build/debug/compile_commands.json build/debug/CMakeCache.txt logs/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: settings-${{ matrix.os }}
+          path: logs/
+      - name: Build tests
+        run: |
+          cmake --build build/debug --parallel 4 --target dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test dettato_gru_test device_denoiser_runtime_test gated_delta_net_module_test encoder_module_test moe_engine_math_test moe_prepared_graph_test prepared_graph_test hift_vocoder_direct_test streaming_linear_resampler_test audio_dsp_test fish_drama3_sampler_test moe_engine_composition_test yue2_nar_conditioning_test conv1d_pertap_fast_path_test nemotron_3_diar_offline_feature_block_test conv1d_direct_test 2>&1 | tee logs/build.log
+      - name: Run tests
+        run: |
+          ctest --test-dir build/debug --parallel 4 --timeout 120 --no-tests=error -R '^(dit_runtime_test|rope_transformer_encoder_test|moe_engine_test|t5_encoder_runtime_test|dettato_gru_test|device_denoiser_runtime_test|gated_delta_net_module_test|encoder_module_test|moe_engine_math_test|moe_prepared_graph_test|prepared_graph_test|hift_vocoder_direct_test|streaming_linear_resampler_test|audio_dsp_test|fish_drama3_sampler_test|moe_engine_composition_test|yue2_nar_conditioning_test|conv1d_pertap_fast_path_test|nemotron_3_diar_offline_feature_block_test|conv1d_direct_test)$' --output-on-failure 2>&1 | tee logs/ctest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.os }}
+          path: |
+            logs/
+            build/debug/Testing/Temporary/LastTest.log
