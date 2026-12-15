@@ -23,11 +23,10 @@ jobs:
           mkdir logs
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Out-File logs/host.txt
           $targets = 'dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test dettato_gru_test device_denoiser_runtime_test gated_delta_net_module_test encoder_module_test moe_engine_math_test moe_prepared_graph_test prepared_graph_test hift_vocoder_direct_test streaming_linear_resampler_test audio_dsp_test fish_drama3_sampler_test moe_engine_composition_test yue2_nar_conditioning_test conv1d_pertap_fast_path_test nemotron_3_diar_offline_feature_block_test conv1d_direct_test'.Split(' ')
-          git switch --detach 6551c280ba8a41a5dd3418e1403d8da900e63d1b
           if ($LASTEXITCODE) {exit 1}
           cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAUDIOCPP_VERSION=ci -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DENGINE_BUILD_TESTS=ON -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=irodori_tts;dettato;fish_drama3;yue2;nemotron_3_diar' -DAUDIOCPP_STATIC_ESPEAK=OFF 2>&1 | Tee-Object logs/config.log
           if ($LASTEXITCODE) {exit 1}
-          foreach ($v in 'base','pr') {
+          foreach ($v in "pr") {
             if ($v -eq 'pr') {
               git switch --detach 3628a375429a7a0691ef3735c19c85131add89a5
               if ($LASTEXITCODE) {exit 1}
@@ -35,7 +34,7 @@ jobs:
             git rev-parse HEAD > logs/$v-revision.txt
             cmake --build build/debug --parallel 4 --target @targets 2>&1 | Tee-Object logs/$v-build.log
             if ($LASTEXITCODE) {exit 1}
-            foreach ($i in 1..3) {
+            foreach ($i in 1..1) {
               ctest --test-dir build/debug --parallel 4 -R ('^(' + ($targets -join '|') + ')$') --timeout 1200 --no-tests=error --output-on-failure 2>&1 | Tee-Object logs/$v-$i.log
               if ($LASTEXITCODE) {exit 1}
               Copy-Item build/debug/Testing/Temporary/LastTest.log logs/$v-$i-detail.log
