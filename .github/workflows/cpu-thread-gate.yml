@@ -1,4 +1,4 @@
-name: Verify CPU unit test thread settings
+name: Linux CPU CI defaults and test thread comparison
 on:
   push:
     branches: [hip-test]
@@ -6,48 +6,84 @@ on:
 permissions:
   contents: read
 jobs:
-  cpu:
+  build:
+    name: Linux ${{ matrix.backend }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-24.04, windows-2022]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
+        include:
+          - backend: cpu
+            enable_vulkan: "OFF"
+            cc: gcc-13
+            cxx: g++-13
+          - backend: cpu-clang
+            enable_vulkan: "OFF"
+            cc: clang-18
+            cxx: clang++-18
+
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      BUILD_DIR: build/debug
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           repository: 0xShug0/audio.cpp
           ref: 78c1c3b38c9d7cfba6ad8865f6826bc782e3ecf1
           persist-credentials: false
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
-      - name: Configure CPU Debug
+
+      - name: Check loader/spec sync
+        run: |
+          python3 tools/check_loader_catalog_sync.py --self-test
+          python3 tools/check_loader_catalog_sync.py
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-13 g++-13 cmake make glslc libvulkan-dev spirv-headers
+
+      - name: Install Clang
+        if: matrix.backend == 'cpu-clang'
+        run: sudo apt-get install -y clang-18 libomp-18-dev
+
+      - name: Configure
         run: |
           mkdir logs
           git rev-parse HEAD > logs/revision.txt
-          cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAUDIOCPP_VERSION=ci \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DENGINE_BUILD_TESTS=ON \
-            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF -DENGINE_ENABLE_METAL=OFF \
-            -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DAUDIOCPP_STATIC_ESPEAK=OFF \
-            -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=irodori_tts;dettato;fish_drama3;yue2;nemotron_3_diar' 2>&1 | tee logs/config.log
-          cp build/debug/compile_commands.json build/debug/CMakeCache.txt logs/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: settings-${{ matrix.os }}
-          path: logs/
-      - name: Build tests
+          lscpu > logs/host.txt
+          cmake -S . -B "$BUILD_DIR" \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DAUDIOCPP_VERSION=ci \
+            -DENGINE_ENABLE_CUDA=OFF \
+            -DENGINE_ENABLE_VULKAN=${{ matrix.enable_vulkan }} \
+            -DENGINE_BUILD_TESTS=ON
+
+      - name: Build
         run: |
-          cmake --build build/debug --parallel 4 --target dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test dettato_gru_test device_denoiser_runtime_test gated_delta_net_module_test encoder_module_test moe_engine_math_test moe_prepared_graph_test prepared_graph_test hift_vocoder_direct_test streaming_linear_resampler_test audio_dsp_test fish_drama3_sampler_test moe_engine_composition_test yue2_nar_conditioning_test conv1d_pertap_fast_path_test nemotron_3_diar_offline_feature_block_test conv1d_direct_test 2>&1 | tee logs/build.log
-      - name: Run tests
+          cmake --build "$BUILD_DIR" --parallel "$(nproc)" --target audiocpp_cli audiocpp_server audiocpp_gguf
+
+      - name: Build and run unit tests
         run: |
-          ctest --test-dir build/debug --parallel 4 --timeout 120 --no-tests=error -R '^(dit_runtime_test|rope_transformer_encoder_test|moe_engine_test|t5_encoder_runtime_test|dettato_gru_test|device_denoiser_runtime_test|gated_delta_net_module_test|encoder_module_test|moe_engine_math_test|moe_prepared_graph_test|prepared_graph_test|hift_vocoder_direct_test|streaming_linear_resampler_test|audio_dsp_test|fish_drama3_sampler_test|moe_engine_composition_test|yue2_nar_conditioning_test|conv1d_pertap_fast_path_test|nemotron_3_diar_offline_feature_block_test|conv1d_direct_test)$' --output-on-failure 2>&1 | tee logs/ctest.log
+          cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+          cp "$BUILD_DIR/CMakeCache.txt" logs/
+          ctest --test-dir "$BUILD_DIR" --output-on-failure --parallel 4 2>&1 | tee logs/full.log
+          cp "$BUILD_DIR/Testing/Temporary/LastTest.log" logs/full-detail.log
+      - name: Compare the same 20 tests with original and capped settings
+        run: |
+          ctest --test-dir "$BUILD_DIR" --output-on-failure --parallel 4 -R '^(dit_runtime_test|rope_transformer_encoder_test|moe_engine_test|t5_encoder_runtime_test|dettato_gru_test|device_denoiser_runtime_test|gated_delta_net_module_test|encoder_module_test|moe_engine_math_test|moe_prepared_graph_test|prepared_graph_test|hift_vocoder_direct_test|streaming_linear_resampler_test|audio_dsp_test|fish_drama3_sampler_test|moe_engine_composition_test|yue2_nar_conditioning_test|conv1d_pertap_fast_path_test|nemotron_3_diar_offline_feature_block_test|conv1d_direct_test)$' 2>&1 | tee logs/original.log
+          cp "$BUILD_DIR/Testing/Temporary/LastTest.log" logs/original-detail.log
+          sed -i 's/^#ifdef AUDIOCPP_TEST_MACOS_CPU_ONLY$/#if 1/' tests/unittests/test_cpu_threads.h
+          git diff > logs/two-thread.diff
+          cmake --build "$BUILD_DIR" --parallel "$(nproc)" --target dit_runtime_test rope_transformer_encoder_test moe_engine_test t5_encoder_runtime_test dettato_gru_test device_denoiser_runtime_test gated_delta_net_module_test encoder_module_test moe_engine_math_test moe_prepared_graph_test prepared_graph_test hift_vocoder_direct_test streaming_linear_resampler_test audio_dsp_test fish_drama3_sampler_test moe_engine_composition_test yue2_nar_conditioning_test conv1d_pertap_fast_path_test nemotron_3_diar_offline_feature_block_test conv1d_direct_test
+          ctest --test-dir "$BUILD_DIR" --output-on-failure --parallel 4 -R '^(dit_runtime_test|rope_transformer_encoder_test|moe_engine_test|t5_encoder_runtime_test|dettato_gru_test|device_denoiser_runtime_test|gated_delta_net_module_test|encoder_module_test|moe_engine_math_test|moe_prepared_graph_test|prepared_graph_test|hift_vocoder_direct_test|streaming_linear_resampler_test|audio_dsp_test|fish_drama3_sampler_test|moe_engine_composition_test|yue2_nar_conditioning_test|conv1d_pertap_fast_path_test|nemotron_3_diar_offline_feature_block_test|conv1d_direct_test)$' 2>&1 | tee logs/two.log
+          cp "$BUILD_DIR/Testing/Temporary/LastTest.log" logs/two-detail.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: results-${{ matrix.os }}
-          path: |
-            logs/
-            build/debug/Testing/Temporary/LastTest.log
+          name: linux-${{ matrix.backend }}
+          path: logs/
