@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/tests/deformer/deformer-ensemble.wav
+          sparse-checkout: .github/tests/deformer/
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Prepare conda and verified runner-local DeFormer weights
@@ -82,6 +82,7 @@ jobs:
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
           git -C source rev-parse HEAD > results/source.txt
           cp "$GITHUB_WORKSPACE/.github/tests/deformer/deformer-ensemble.wav" results/
+          git -C source apply "$GITHUB_WORKSPACE/.github/tests/deformer/hip-gates.patch"
           "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
             -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
