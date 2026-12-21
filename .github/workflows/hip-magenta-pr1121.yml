@@ -1,10 +1,10 @@
-name: ACE Music Q8 HIP validation
+name: DeFormer HIP F32 and BF16
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ace-music-q8-hip
+  group: deformer-hip
   cancel-in-progress: false
 jobs:
   hip:
@@ -15,24 +15,23 @@ jobs:
         shell: bash
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
-      SOURCE_REF: 9f1da8d30f7a55fd6e670cee19c5116dd275c260
-      MODEL_REV: 2c9cc74e20cafc4be09fbff9198e2bbfd3f7a925
-      MODEL_SHA: ba4214d5165a7868c36971936d96da79d521d120c6bbadaa79bf7952400ea485
+      SOURCE_REF: b135259f1c9ed0d03cec81ad53dd986a0955eb88
+      MODEL_REV: 7bf59653219e111a6850422fdbdf27faeb4c3c33
       OMP_NUM_THREADS: '8'
       OPENBLAS_NUM_THREADS: '8'
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: ace-hip-implicit.patch
+          sparse-checkout: .github/tests/deformer-ensemble.wav
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Prepare conda and verified runner-local Q8 weights
+      - name: Prepare conda and verified runner-local DeFormer weights
         run: |
           set -euo pipefail
           ulimit -c 0
-          work="$RUNNER_TEMP/ace-music-q8-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          work="$RUNNER_TEMP/deformer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$work/results"
-          echo "ACE_WORK=$work" >> "$GITHUB_ENV"
+          echo "DF_WORK=$work" >> "$GITHUB_ENV"
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci"
           mkdir -p "$cache/models" "$cache/tools"
           conda="$cache/tools/miniforge3/bin/conda"
@@ -51,20 +50,23 @@ jobs:
           test -x "$rocm/bin/hipcc"
           arch=$("$rocm/llvm/bin/amdgpu-arch" | sort -u)
           test "$arch" = gfx1151
-          model="$cache/models/$MODEL_SHA.gguf"
-          if [[ -f "$model" ]] && echo "$MODEL_SHA  $model" | sha256sum -c - > "$work/results/model-cache.log" 2>&1; then
-            echo 'Using verified runner-local weights' >> "$work/results/model-cache.log"
-          else
-            curl -fLsS --retry 3 --connect-timeout 30 --max-time 1800 \
-              "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/$MODEL_REV/ace-music-v1-flash-q8_0.gguf" \
-              -o "$model.part"
-            echo "$MODEL_SHA  $model.part" | sha256sum -c - > "$work/results/model-cache.log"
-            mv "$model.part" "$model"
-          fi
+          while read -r package sha; do
+            model="$cache/models/$sha.gguf"
+            if ! [[ -f "$model" ]] || ! echo "$sha  $model" | sha256sum -c -; then
+              curl -fLsS --retry 3 --max-time 600 "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/$MODEL_REV/DeFormer-GGUF/deformer-$package.gguf" -o "$work/$sha.part"
+              echo "$sha  $work/$sha.part" | sha256sum -c -
+              mv "$work/$sha.part" "$model"
+            fi
+            ln -s "$model" "$work/$package.gguf"
+          done <<'MODELS'
+          m-bf16 5e96b795f30eb0dc05265663f95c10f15642578ca0fa3c13e82e3fc262bda87a
+          m-f32 d0766afe705227eba13eae867e7d504b6ff2dcd38ee6ede8a3f3eb68c04313c1
+          s-bf16 1a85a07e9e8cea30c5df861bb3c572a9cadf9594af6959caa46e57f98107d3a3
+          s-f32 0bc66a29e6903a1cb8a6dc4cf14be7cfa003ca8106290313b7ca79f7344ed2be
+          MODELS
           {
             echo "CONDA_EXE=$conda"
-            echo "ACE_ENV=$pyenv"
-            echo "ACE_MODEL=$model"
+            echo "DF_ENV=$pyenv"
             echo "ROCM_ROOT=$rocm"
             echo "HIP_ARCH=$arch"
             echo "LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -73,7 +75,7 @@ jobs:
       - name: Build pinned source in Debug without source or GitHub cache
         run: |
           set -euo pipefail
-          cd "$ACE_WORK"
+          cd "$DF_WORK"
           git init source
           git -C source remote add origin https://github.com/0xShug0/audio.cpp.git
           timeout 600 git -C source -c http.version=HTTP/1.1 fetch --no-tags --depth=1 --filter=blob:none origin "$SOURCE_REF"
@@ -81,9 +83,8 @@ jobs:
           git -C source checkout --detach FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
           git -C source rev-parse HEAD > results/source.txt
-          cp "$GITHUB_WORKSPACE/ace-hip-implicit.patch" results/
-          git -C source apply "$ACE_WORK/results/ace-hip-implicit.patch"
-          "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake -S source -B source/build/debug -G Ninja \
+          cp "$GITHUB_WORKSPACE/.github/tests/deformer-ensemble.wav" results/
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
             -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
             -DCMAKE_CXX_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
@@ -94,74 +95,30 @@ jobs:
             -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
             -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF \
             -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON -DGGML_HIP_GRAPHS=ON \
-            -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=ace_music' \
+            -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=deformer' \
             -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF \
             -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF \
             -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \
             2>&1 | tee results/configure.log
-          "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" cmake --build source/build/debug --target audiocpp_cli --parallel 16 \
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake --build source/build/debug --target audiocpp_cli --parallel 16 \
             2>&1 | tee results/build.log
           cp source/build/debug/CMakeCache.txt results/
           sha256sum source/build/debug/bin/audiocpp_cli > results/binary-sha256.txt
-          "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/audiocpp_cli --list-devices --log > results/devices.log 2>&1
-      - name: Collect Q8 HIP embedding and KV alignment comparisons
-        timeout-minutes: 35
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --list-devices --log > results/devices.log 2>&1
+      - name: Collect sequential HIP measurements
         run: |
           set -euo pipefail
-          ulimit -c 0
-          cd "$ACE_WORK"
-          cat > results/lyrics.txt <<'LYRICS'
-          [Verse]
-          We left the city just before the dawn
-          The windows open and the radio on
-          We watched the morning light come through
-          And every road led back to you
-
-          [Chorus]
-          Keep the light beside the water
-          Keep the music in the air
-          We can find a little wonder
-          In the ordinary things we share
-          LYRICS
-          for variant in base1 cpu1 aligned1 default1 default2 aligned2 cpu2 base2; do
-            out="$ACE_WORK/results/$variant"
-            mkdir -p "$out"
-            opts=()
-            case "$variant" in
-              base*) opts=(--session-option 'exec_plan={"text_embedding":{"backend":"hip"}}' --session-option kv_cache_alignment=1) ;;
-              cpu*) opts=(--session-option kv_cache_alignment=1) ;;
-              aligned*) opts=(--session-option 'exec_plan={"text_embedding":{"backend":"hip"}}') ;;
-              default*) opts=() ;;
-            esac
-            printf '%s\n' "${opts[@]}" > "$out/session-options.txt"
-            sha256sum source/build/debug/bin/audiocpp_cli > "$out/binary.txt"
-            (
-              for ((i=0; i<4800; i++)); do
-                date +%s.%N
-                for path in /sys/class/drm/card*/device/mem_info_{vram,gtt}_used; do
-                  if [[ -r "$path" ]]; then printf "%s " "$path"; cat "$path"; fi
-                done
-                sleep 0.1
-              done
-            ) > "$out/device-memory.log" &
-            sampler=$!
-            trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
-            /usr/bin/time -v -o "$out/process-time.log" \
-              timeout -k 10 220 "$CONDA_EXE" run --no-capture-output -p "$ACE_ENV" source/build/debug/bin/audiocpp_cli \
-              --model "$ACE_MODEL" --backend hip --threads 8 --family ace_music --task gen --mode offline \
-              --text "English indie pop, warm lead vocal, acoustic guitar, piano and steady drums." \
-              --request-option "lyrics=$(cat results/lyrics.txt)" --seed 42 --request-option duration_sec=30 \
-              --request-option num_inference_steps=15 --request-option sampler_mode=ab3 \
-              "${opts[@]}" \
-              --out "$out/song.wav" --log > "$out/inference.log" 2>&1
-            kill "$sampler" 2>/dev/null || true
-            wait "$sampler" 2>/dev/null || true
-            trap - EXIT
+          cd "$DF_WORK"
+          for size in m s; do
+            for run in f32-1 bf16-1 bf16-2 f32-2 f32-3 bf16-3; do
+              mkdir -p "out/$size-$run"
+              timeout -k 10 300 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --backend hip --threads 8 --family deformer --task sep --model "$DF_WORK/$size-${run%-*}.gguf" --audio results/deformer-ensemble.wav --out-dir "out/$size-$run" --out-format float32 --log >"results/$size-$run.log" 2>&1
+            done
           done
-      - name: Upload raw logs and generated WAVs
+      - name: Upload raw logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ace-music-q8-hip-${{ github.run_id }}
-          path: ${{ env.ACE_WORK }}/results/
+          name: deformer-hip-${{ github.run_id }}
+          path: ${{ env.DF_WORK }}/results/
           retention-days: 7
