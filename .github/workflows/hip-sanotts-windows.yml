@@ -1,0 +1,38 @@
+name: SanoTTS Windows ROCm Clang link A-B
+on:
+  push:
+    branches: [hip-test]
+    paths:
+      - .github/workflows/hip-sanotts-windows.yml
+      - .github/tests/sanotts-windows-clang.py
+      - .github/tests/sanotts-windows-clang.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/tests
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: d4621b7e9dc86baea97f545586af7346d945a302
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Reproduce link failure, apply exact patch, test real CLI and server
+        run: python .github/tests/sanotts-windows-clang.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sanotts-windows-clang-results
+          path: results/
+          retention-days: 7
