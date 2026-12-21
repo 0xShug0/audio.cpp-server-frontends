@@ -1,4 +1,4 @@
-name: DeFormer HIP F32 and BF16
+name: DeFormer HIP F16
 on:
   workflow_dispatch:
 permissions:
@@ -59,9 +59,7 @@ jobs:
             fi
             ln -s "$model" "$work/$package.gguf"
           done <<'MODELS'
-          m-bf16 5e96b795f30eb0dc05265663f95c10f15642578ca0fa3c13e82e3fc262bda87a
           m-f32 d0766afe705227eba13eae867e7d504b6ff2dcd38ee6ede8a3f3eb68c04313c1
-          s-bf16 1a85a07e9e8cea30c5df861bb3c572a9cadf9594af6959caa46e57f98107d3a3
           s-f32 0bc66a29e6903a1cb8a6dc4cf14be7cfa003ca8106290313b7ca79f7344ed2be
           MODELS
           {
@@ -110,9 +108,9 @@ jobs:
           set -euo pipefail
           cd "$DF_WORK"
           for size in m s; do
-            for run in f32-1 bf16-1 bf16-2 f32-2 f32-3 bf16-3; do
-              mkdir -p "results/out/$size-$run"
-              timeout -k 10 300 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --backend hip --threads 8 --family deformer --task sep --model "$DF_WORK/$size-${run%-*}.gguf" --audio results/deformer-ensemble.wav --out-dir "results/out/$size-$run" --out-format float32 --log >"results/$size-$run.log" 2>&1
+            for run in f16-1 f16-2 f16-3; do
+              mkdir -p "results/out/$size-f16"
+              timeout -k 10 300 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --backend hip --threads 8 --family deformer --task sep --model "$DF_WORK/$size-f32.gguf" --session-option deformer.weight_type=f16 --audio results/deformer-ensemble.wav --out-dir "results/out/$size-f16" --out-format float32 --log >"results/$size-$run.log" 2>&1
             done
           done
       - name: Upload raw logs
