@@ -1,13 +1,13 @@
-name: DeFormer Vulkan F32 and BF16
+name: DeFormer HIP F32 and BF16
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: deformer-vulkan
+  group: deformer-hip
   cancel-in-progress: false
 jobs:
-  vulkan:
+  hip:
     runs-on: [self-hosted, linux, devlab-dispatch, strix-halo]
     timeout-minutes: 65
     defaults:
@@ -46,6 +46,10 @@ jobs:
             "$conda" create -y -p "$pyenv" python=3.12 pip
           fi
           "$conda" run --no-capture-output -p "$pyenv" python -m pip install cmake ninja
+          rocm="${ROCM_PATH:-/opt/rocm}"
+          test -x "$rocm/bin/hipcc"
+          arch=$("$rocm/llvm/bin/amdgpu-arch" | sort -u)
+          test "$arch" = gfx1151
           while read -r package sha; do
             model="$cache/models/$sha.gguf"
             if ! [[ -f "$model" ]] || ! echo "$sha  $model" | sha256sum -c -; then
@@ -63,17 +67,11 @@ jobs:
           {
             echo "CONDA_EXE=$conda"
             echo "DF_ENV=$pyenv"
+            echo "ROCM_ROOT=$rocm"
+            echo "HIP_ARCH=$arch"
+            echo "LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           } >> "$GITHUB_ENV"
-          { uname -a; lscpu; free -h; } > "$work/results/environment.log" 2>&1
-      - name: Prepare established Vulkan SDK
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/vulkan-debs" "$RUNNER_TEMP/vulkan-sdk"
-          cd "$RUNNER_TEMP/vulkan-debs"
-          apt-get download libvulkan-dev glslc libshaderc1 vulkan-tools spirv-headers
-          for package in *.deb; do dpkg-deb -x "$package" "$RUNNER_TEMP/vulkan-sdk"; done
-          echo "$RUNNER_TEMP/vulkan-sdk/usr/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/vulkan-sdk/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          { uname -a; "$rocm/bin/hipcc" --version; lscpu; free -h; } > "$work/results/environment.log" 2>&1
       - name: Build pinned source in Debug without source or GitHub cache
         run: |
           set -euo pipefail
@@ -88,12 +86,15 @@ jobs:
           cp "$GITHUB_WORKSPACE/.github/tests/deformer/deformer-ensemble.wav" results/
           "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/vulkan-sdk/usr" -DVulkan_LIBRARY=/lib/x86_64-linux-gnu/libvulkan.so.1 \
+            -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+            -DCMAKE_HIP_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+            -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DGPU_TARGETS="$HIP_ARCH" \
             -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF \
-            -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_CUDA=OFF \
-            -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=ON \
+            -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF \
+            -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
             -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF \
-            -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON \
+            -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON -DGGML_HIP_GRAPHS=ON \
             -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=deformer' \
             -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF \
             -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF \
@@ -104,20 +105,20 @@ jobs:
           cp source/build/debug/CMakeCache.txt results/
           sha256sum source/build/debug/bin/audiocpp_cli > results/binary-sha256.txt
           "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --list-devices --log > results/devices.log 2>&1
-      - name: Collect sequential Vulkan measurements
+      - name: Collect sequential HIP measurements
         run: |
           set -euo pipefail
           cd "$DF_WORK"
           for size in m s; do
-            for run in f32-1 bf16-1 bf16-2 f32-2 f32-3 bf16-3; do
-              mkdir -p "out/$size-$run"
-              timeout -k 10 300 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --backend vulkan --threads 8 --family deformer --task sep --model "$DF_WORK/$size-${run%-*}.gguf" --audio results/deformer-ensemble.wav --out-dir "out/$size-$run" --out-format float32 --log >"results/$size-$run.log" 2>&1
+            for run in f32-native bf16-native bf16-f32; do
+              mkdir -p "results/stems/$size-$run"
+              timeout -k 10 300 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --backend hip --threads 8 --family deformer --task sep --model "$DF_WORK/$size-${run%-*}.gguf" --session-option "deformer.weight_type=${run#*-}" --audio results/deformer-ensemble.wav --out-dir "results/stems/$size-$run" --out-format float32 --log >"results/$size-$run.log" 2>&1
             done
           done
-      - name: Upload raw logs
+      - name: Upload raw logs and float32 stems
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: deformer-vulkan-${{ github.run_id }}
+          name: deformer-hip-${{ github.run_id }}
           path: ${{ env.DF_WORK }}/results/
           retention-days: 7
