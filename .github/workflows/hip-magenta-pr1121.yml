@@ -110,12 +110,12 @@ jobs:
           set -euo pipefail
           cd "$DF_WORK"
           for size in m s; do
-            for run in f32-native bf16-native bf16-f32; do
-              mkdir -p "results/stems/$size-$run"
-              timeout -k 10 300 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --backend hip --threads 8 --family deformer --task sep --model "$DF_WORK/$size-${run%-*}.gguf" --session-option "deformer.weight_type=${run#*-}" --audio results/deformer-ensemble.wav --out-dir "results/stems/$size-$run" --out-format float32 --log >"results/$size-$run.log" 2>&1
+            for run in f32-1 bf16-1 bf16-2 f32-2 f32-3 bf16-3; do
+              mkdir -p "results/out/$size-$run"
+              timeout -k 10 300 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/audiocpp_cli --backend hip --threads 8 --family deformer --task sep --model "$DF_WORK/$size-${run%-*}.gguf" --audio results/deformer-ensemble.wav --out-dir "results/out/$size-$run" --out-format float32 --log >"results/$size-$run.log" 2>&1
             done
           done
-      - name: Upload raw logs and float32 stems
+      - name: Upload raw logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
