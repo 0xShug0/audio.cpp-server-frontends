@@ -1,4 +1,4 @@
-name: Qwen3 HIP hipBLASLt on and off
+name: Qwen3 HIP main Lt off vs PR 1883 gfx1151
 on:
   push:
     branches: [hip-test]
@@ -25,7 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/tests/halo_requests.json
+          sparse-checkout: |
+            .github/tests/halo_requests.json
+            .github/tests/qwen1883/
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Prepare conda and verified runner-local Qwen weights
@@ -85,6 +87,10 @@ jobs:
           git -C source rev-parse HEAD > results/source.txt
           ln -s "$DF_WORK/source/model_specs" "$DF_WORK/model_specs"
           for mode in off on; do
+            if [[ $mode == on ]]; then
+              git -C source apply --exclude='docs/*' "$GITHUB_WORKSPACE/.github/tests/qwen1883/rebase.patch"
+              sed -i 's/cc == GGML_CUDA_CC_RDNA3_5 && ctx.impl/cc == (GGML_CUDA_CC_RDNA3_5 + 1) \&\& ctx.impl/' source/external/ggml/src/ggml-cuda/ggml-cuda.cu
+            fi
           "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
             -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
