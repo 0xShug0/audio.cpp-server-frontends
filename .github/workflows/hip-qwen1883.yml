@@ -83,7 +83,7 @@ jobs:
           git -C source checkout --detach FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
           git -C source rev-parse HEAD > results/source.txt
-          git -C source apply "$GITHUB_WORKSPACE/.github/tests/qwen1883/rebase.patch"
+          git -C source apply --exclude='docs/*' "$GITHUB_WORKSPACE/.github/tests/qwen1883/rebase.patch"
           "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
             -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
