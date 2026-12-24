@@ -1,0 +1,134 @@
+name: Qwen3 decoder HIP gfx1151 A-B
+on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/hip-qwen1883.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qwen1883-hip
+  cancel-in-progress: false
+jobs:
+  hip:
+    runs-on: [self-hosted, linux, devlab-dispatch, strix-halo]
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      SOURCE_REF: 851f19bd87c0fee15adb1a4fcfde0bda3f5d520b
+      MODEL_REV: b0cc520b36ebcf0434a97184224a670677379895
+      OMP_NUM_THREADS: '8'
+      OPENBLAS_NUM_THREADS: '8'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/tests/qwen1883/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Prepare conda and verified runner-local Qwen weights
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$RUNNER_TEMP/qwen1883-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$work/results"
+          echo "DF_WORK=$work" >> "$GITHUB_ENV"
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci"
+          mkdir -p "$cache/models" "$cache/tools"
+          conda="$cache/tools/miniforge3/bin/conda"
+          if [[ ! -x "$conda" ]]; then
+            curl -fLsS --retry 3 --connect-timeout 30 --max-time 1200 \
+              https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh \
+              -o "$work/miniforge.sh"
+            bash "$work/miniforge.sh" -b -p "$cache/tools/miniforge3"
+          fi
+          pyenv="$cache/envs/qwen3-tts"
+          if [[ ! -x "$pyenv/bin/python" ]]; then
+            "$conda" create -y -p "$pyenv" python=3.12 pip
+          fi
+          "$conda" run --no-capture-output -p "$pyenv" python -m pip install cmake ninja
+          rocm="${ROCM_PATH:-/opt/rocm}"
+          test -x "$rocm/bin/hipcc"
+          arch=$("$rocm/llvm/bin/amdgpu-arch" | sort -u)
+          test "$arch" = gfx1151
+          while read -r package sha; do
+            model="$cache/models/$sha.gguf"
+            if ! [[ -f "$model" ]] || ! echo "$sha  $model" | sha256sum -c -; then
+              curl -fLsS --retry 3 --max-time 600 "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/$MODEL_REV/Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF/qwen3-tts-12hz-1.7b-customvoice-q8_0.gguf" -o "$work/$sha.part"
+              echo "$sha  $work/$sha.part" | sha256sum -c -
+              mv "$work/$sha.part" "$model"
+            fi
+            ln -s "$model" "$work/$package.gguf"
+          done <<'MODELS'
+          qwen c8ac3f94b6e73f137c0e7ecc9270bc8faec7a476ff799b87e48844d1d0987ac3
+          MODELS
+          {
+            echo "CONDA_EXE=$conda"
+            echo "DF_ENV=$pyenv"
+            echo "ROCM_ROOT=$rocm"
+            echo "HIP_ARCH=$arch"
+            echo "LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          } >> "$GITHUB_ENV"
+          { uname -a; "$rocm/bin/hipcc" --version; lscpu; free -h; } > "$work/results/environment.log" 2>&1
+      - name: Build pinned source in Debug without source or GitHub cache
+        run: |
+          set -euo pipefail
+          cd "$DF_WORK"
+          git init source
+          git -C source remote add origin https://github.com/0xShug0/audio.cpp.git
+          timeout 600 git -C source -c http.version=HTTP/1.1 fetch --no-tags --depth=1 --filter=blob:none origin "$SOURCE_REF"
+          git -C source sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/webui/native/src/'
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
+          git -C source rev-parse HEAD > results/source.txt
+          git -C source apply "$GITHUB_WORKSPACE/.github/tests/qwen1883/rebase.patch"
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
+            -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+            -DCMAKE_HIP_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+            -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DGPU_TARGETS="$HIP_ARCH" \
+            -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF \
+            -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF \
+            -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
+            -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF \
+            -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON -DGGML_HIP_GRAPHS=ON \
+            -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=qwen3_tts' \
+            -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=ON -DGGML_HIP_HIPBLASLT=ON -DENGINE_HIP_STRIX_HALO_OPTIMIZATIONS=OFF -DENGINE_ENABLE_CUDA_GRAPHS=OFF \
+            -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF \
+            -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \
+            2>&1 | tee results/configure.log
+          cp source/build/debug/CMakeCache.txt results/
+      - name: Collect original gate and gfx1151 experiment sequentially
+        run: |
+          set -euo pipefail
+          cd "$DF_WORK"
+          ulimit -c 0
+          runenv=("$CONDA_EXE" run --no-capture-output -p "$DF_ENV")
+          exe=source/build/debug/bin/qwen3_tts_decoder_streaming_test
+          args=(--model "$DF_WORK/qwen.gguf" --backend hip --native --conv-type f32)
+          for gate in original relaxed; do
+            if [[ $gate == relaxed ]]; then
+              sed -i 's/cc == GGML_CUDA_CC_RDNA3_5 && ctx.impl/cc == (GGML_CUDA_CC_RDNA3_5 + 1) \&\& ctx.impl/' source/external/ggml/src/ggml-cuda/ggml-cuda.cu
+            fi
+            "${runenv[@]}" cmake --build source/build/debug --target qwen3_tts_decoder_streaming_test --parallel 16 2>&1 | tee results/build-$gate.log
+            sha256sum "$exe" > results/$gate.sha
+            ROCBLAS_LAYER=1 ROCBLAS_LOG_TRACE_PATH="$DF_WORK/results/$gate.trace" "${runenv[@]}" "$exe" "${args[@]}" --compare-hip-sgemm --log "$DF_WORK/results/$gate.log" >results/$gate.stdout 2>&1
+            if [[ $gate == original ]]; then continue; fi
+            for text in 'On Saturday morning the old clock stopped just before sunrise, and the streets were quiet.' 'Before we leave the station, please check the timetable and keep your ticket close at hand. Our train will stop at three small towns on the way to the coast.'; do
+              for i in 1 2 3; do
+                key=${#text}-$i
+                "${runenv[@]}" "$exe" "${args[@]}" --text "$text" --compare-hip-sgemm --log "$DF_WORK/results/$key.log" >results/$key.stdout 2>&1
+              done
+            done
+            "${runenv[@]}" "$exe" "${args[@]}" --log "$DF_WORK/results/stream.log" >results/stream.stdout 2>&1
+          done
+      - name: Upload raw logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen1883-hip-${{ github.run_id }}
+          path: ${{ env.DF_WORK }}/results/
+          retention-days: 7

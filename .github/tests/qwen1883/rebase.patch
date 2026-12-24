@@ -1,0 +1,403 @@
+diff --git a/cmake/tests/unit.cmake b/cmake/tests/unit.cmake
+index b4f433839..29779ce93 100644
+--- a/cmake/tests/unit.cmake
++++ b/cmake/tests/unit.cmake
+@@ -299,8 +299,9 @@ target_include_directories(prepared_graph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
+ # quantize_chunking
+ add_engine_test(quantize_chunking_test tests/unittests/test_quantize_chunking.cpp)
+ 
+-# Voice-clone speaker mel and reference-audio resampling (Qwen3-TTS)
++# Decoder matmul lowering, voice-clone speaker mel and reference-audio resampling (Qwen3-TTS)
+ if (qwen3_tts IN_LIST AUDIOCPP_LINKED_MODELS)
++    add_engine_test(qwen3_tts_decoder_lowering_test tests/qwen3_tts/test_decoder_lowering.cpp)
+     add_engine_test(qwen3_tts_clone_frontend_test tests/qwen3_tts/test_clone_frontend.cpp mel)
+     target_include_directories(qwen3_tts_clone_frontend_test PRIVATE
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/models/qwen3_tts)
+diff --git a/docs/build/HIP.md b/docs/build/HIP.md
+index 6a066e6b2..14052a58c 100644
+--- a/docs/build/HIP.md
++++ b/docs/build/HIP.md
+@@ -208,13 +208,30 @@ Help text:
+ 
+ ### 6. `external/ggml` -- hipBLASLt GEMM path
+ 
+-rocBLAS does not ship Tensile kernels for every AMD GPU arch (e.g. gfx1103 on Windows), while hipBLASLt covers more arches. HIP builds therefore route every cuBLAS-equivalent GEMM through hipBLASLt by default.
++rocBLAS does not ship Tensile kernels for every AMD GPU arch (e.g. gfx1103 on Windows), while hipBLASLt covers more arches. HIP builds therefore use hipBLASLt by default for cuBLAS-equivalent GEMMs.
++
++On gfx1150, the Qwen3-TTS offline decoder opts into hipBLAS SGEMM for large,
++non-batched F32 matmuls in the final waveform convolution stack (M × N × K ≥ 2²⁹).
++This applies only with F32 convolution weights and the default HIP implementation.
++It keeps F32 inputs and accumulation, but rounding can differ from hipBLASLt.
++The talker, streaming decoder and other models retain their existing paths.
++
++To compare the two paths with identical codes and a local Qwen3-TTS GGUF, build
++`qwen3_tts_decoder_streaming_test` with `ENGINE_BUILD_MODEL_TESTS=ON` and run:
++
++```sh
++build/bin/qwen3_tts_decoder_streaming_test --model /path/to/qwen3-tts.gguf \
++  --backend hip --native --conv-type f32 --compare-hip-sgemm
++```
++
++This checks relative L2 error and prints warm decode times. It does not assert a
++speedup. On other GPUs or without hipBLASLt, both runs use the same dispatch.
+ 
+ **`external/ggml/src/ggml-hip/CMakeLists.txt`** -- New option `GGML_HIP_HIPBLASLT` (default `ON`). Runs `find_package(hipblaslt)`; when found, defines `GGML_HIP_USE_HIPBLASLT` and links `roc::hipblaslt`. When not found (e.g. older ROCm without the hipblaslt dev package), it warns and falls back to the original hipBLAS (rocBLAS) path, so Linux builds are unaffected.
+ 
+ **`external/ggml/src/ggml-cuda/common.cuh`** -- Includes `<hipblaslt/hipblaslt.h>` when `GGML_HIP_USE_HIPBLASLT` is defined; adds a `HIPBLASLT_CHECK` error macro; adds lazily-created per-device `hipblasLtHandle_t` handles and a 32 MiB per-device workspace to `ggml_backend_cuda_context` (freed in the context destructor in `ggml-cuda.cu`).
+ 
+-**`external/ggml/src/ggml-cuda/ggml-cuda.cu`** -- New `ggml_hipblaslt_gemm()` helper mirroring the cublas call semantics (`OP_T`/`OP_N`, column-major, strided-batch support), plus a `hipblasDatatype_t` -> `hipDataType` conversion (the legacy hipBLAS enum values, 150+, differ from hipDataType, 0-based, on ROCm < 6.5). All GEMM call sites are switched to it when `GGML_HIP_USE_HIPBLASLT` is defined, with the original cublas code kept as `#else` fallback:
++**`external/ggml/src/ggml-cuda/ggml-cuda.cu`** -- New `ggml_hipblaslt_gemm()` helper mirroring the cublas call semantics (`OP_T`/`OP_N`, column-major, strided-batch support), plus a `hipblasDatatype_t` -> `hipDataType` conversion (the legacy hipBLAS enum values, 150+, differ from hipDataType, 0-based, on ROCm < 6.5). When `GGML_HIP_USE_HIPBLASLT` is defined, this is the default for:
+ 
+ - `ggml_cuda_op_mul_mat_cublas()`: BF16, FP16->FP32, FP16->FP16, and FP32 GEMM paths
+ - `ggml_cuda_mul_mat_batched_cublas_impl()`: strided-batched path (native hipBLASLt batched layouts) and pointer-array batched path (emulated with a per-batch-element GEMM loop; hipBLASLt has no pointer-array API)
+@@ -276,7 +293,7 @@ Multiple GPU targets (for distribution):
+ >
+ > Install an older v143 toolset via the VS Installer if it is missing, then run the build script or the manual cmake commands below from that same prompt — the HIP clang picks up the MSVC headers selected by vcvars. (Verified on ROCm 6.4 / gfx1103: `.cu` compilation succeeds under 14.44, fails under 14.51.)
+ 
+-> **hipBLASLt GEMM (default):** HIP builds use hipBLASLt instead of hipBLAS (rocBLAS) for all cuBLAS-equivalent GEMM calls. hipBLASLt ships Tensile kernels for more GPU architectures than rocBLAS on Windows — notably **gfx1103 (Radeon 780M) works**, even though rocBLAS has no gfx1103 library. Disable with `-DGGML_HIP_HIPBLASLT=OFF` to fall back to hipBLAS.
++> **hipBLASLt GEMM (default):** HIP builds normally use hipBLASLt for cuBLAS-equivalent GEMM calls. hipBLASLt ships Tensile kernels for more GPU architectures than rocBLAS on Windows — notably **gfx1103 (Radeon 780M) works**, even though rocBLAS has no gfx1103 library. Disable with `-DGGML_HIP_HIPBLASLT=OFF` to fall back to hipBLAS.
+ 
+ **Build script (recommended):**
+ 
+diff --git a/external/ggml/include/ggml.h b/external/ggml/include/ggml.h
+index 9750aefa3..672610d8b 100644
+--- a/external/ggml/include/ggml.h
++++ b/external/ggml/include/ggml.h
+@@ -461,6 +461,7 @@ extern "C" {
+         GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS           = 4,
+         GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS            = 5,
+         GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS      = 6,
++        GGML_MUL_MAT_LOWERING_HIP_F32_SGEMM               = 7,
+     };
+ 
+     // model file types
+diff --git a/external/ggml/src/ggml-cuda/ggml-cuda.cu b/external/ggml/src/ggml-cuda/ggml-cuda.cu
+index 698204539..c916e93d2 100644
+--- a/external/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/external/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1952,18 +1952,25 @@ static void ggml_cuda_op_mul_mat_cublas(
+         const float * src0_ddf_i = src0->type == GGML_TYPE_F32 ? (const float *) src0_dd_i : src0_ddq_as_f32.get();
+         const float * src1_ddf1_i = src1->type == GGML_TYPE_F32 ? (const float *) src1_ddf_i : src1_ddq_as_f32.get();
+ 
++#if defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
++        // Only honor the SGEMM hint on gfx1150. Keep converted inputs and
++        // explicitly selected backend implementations on their usual path.
++        const bool use_sgemm = ggml_get_op_params_i32(dst, 1) == GGML_MUL_MAT_LOWERING_HIP_F32_SGEMM &&
++            cc == GGML_CUDA_CC_RDNA3_5 && ctx.impl == nullptr && dst->op == GGML_OP_MUL_MAT &&
++            src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && ggml_is_matrix(dst) &&
++            row_diff == ne0 && row_diff <= INT_MAX && src1_ncols <= INT_MAX && ne10 <= INT_MAX;
++        if (!use_sgemm) {
++            ggml_hipblaslt_gemm(ctx, stream,
++                    row_diff, src1_ncols, ne10,
++                    src0_ddf_i,  CUDA_R_32F, ne00, 0,
++                    src1_ddf1_i, CUDA_R_32F, ne10, 0,
++                    dst_dd_i,    CUDA_R_32F, ldc,  0,
++                    1);
++            return;
++        }
++#endif
+         const float alpha = 1.0f;
+         const float beta = 0.0f;
+-
+-#if defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
+-        GGML_UNUSED_VARS(alpha, beta);
+-        ggml_hipblaslt_gemm(ctx, stream,
+-                row_diff, src1_ncols, ne10,
+-                src0_ddf_i,  CUDA_R_32F, ne00, 0,
+-                src1_ddf1_i, CUDA_R_32F, ne10, 0,
+-                dst_dd_i,    CUDA_R_32F, ldc,  0,
+-                1);
+-#else
+         CUBLAS_CHECK(cublasSetStream(ctx.cublas_handle(id), stream));
+         CUBLAS_CHECK(
+             cublasSgemm(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
+@@ -1971,7 +1978,6 @@ static void ggml_cuda_op_mul_mat_cublas(
+                     &alpha, src0_ddf_i,  ne00,
+                             src1_ddf1_i, ne10,
+                     &beta,  dst_dd_i,    ldc));
+-#endif // defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
+     }
+ 
+     GGML_UNUSED_VARS(dst, src1_ddq_i, src1_padded_row_size);
+diff --git a/include/engine/framework/codecs/qwen3_audio_tokenizer_runtime.h b/include/engine/framework/codecs/qwen3_audio_tokenizer_runtime.h
+index d69fc8df4..0c2a927d5 100644
+--- a/include/engine/framework/codecs/qwen3_audio_tokenizer_runtime.h
++++ b/include/engine/framework/codecs/qwen3_audio_tokenizer_runtime.h
+@@ -64,6 +64,8 @@ struct Qwen3AudioTokenizerDecoderConfig {
+     float rms_norm_eps = 1.0e-5F;
+     std::vector<int64_t> upsample_rates;
+     std::vector<int64_t> upsampling_ratios;
++    // Model opt-in for large F32 matmuls in decode(), not streaming graphs.
++    bool prefer_hip_sgemm = false;
+ };
+ 
+ Qwen3AudioTokenizerDecoderConfig parse_qwen3_audio_tokenizer_decoder_config(const io::json::Value & root);
+diff --git a/src/framework/codecs/qwen3_audio_tokenizer_decoder.cpp b/src/framework/codecs/qwen3_audio_tokenizer_decoder.cpp
+index 74f83f754..7f24616d0 100644
+--- a/src/framework/codecs/qwen3_audio_tokenizer_decoder.cpp
++++ b/src/framework/codecs/qwen3_audio_tokenizer_decoder.cpp
+@@ -1,4 +1,5 @@
+ #include "engine/framework/codecs/qwen3_audio_tokenizer_runtime.h"
++#include "qwen3_decoder_lowering.h"
+ 
+ #include "engine/framework/assets/tensor_source.h"
+ #include "engine/framework/core/backend_weight_store.h"
+@@ -879,7 +880,8 @@ public:
+         core::ConstantTensorCache & constants,
+         size_t graph_arena_bytes,
+         bool flash_attention,
+-        Qwen3SpeechDecoderStreamState * stream_state = nullptr)
++        Qwen3SpeechDecoderStreamState * stream_state = nullptr,
++        bool prefer_hip_sgemm = false)
+         : weights_(std::move(weights)),
+           stream_state_(stream_state),
+           code_frames_(code_frames),
+@@ -947,6 +949,7 @@ public:
+             hidden = causal_conv_transpose1d(build_ctx, hidden, stage.upconv, stream_.get());
+             hidden = convnext(build_ctx, hidden, stage.convnext, constants, stream_.get());
+         }
++        const auto * waveform_input = hidden.tensor;
+         hidden = causal_conv1d(build_ctx, hidden, weights_->decoder_input_conv, stream_.get());
+         for (const auto & block : weights_->decoder_blocks) {
+             hidden = snake_beta(
+@@ -969,6 +972,8 @@ public:
+         output_ = ggml_clamp(build_ctx.ggml, causal_conv1d(build_ctx, hidden, weights_->output_conv, stream_.get()).tensor, -1.0F, 1.0F);
+         ggml_set_output(output_);
+         ggml_build_forward_expand(plan_.graph(), output_);
++        apply_qwen3_decoder_lowering(
++            plan_.graph(), waveform_input, execution_context.backend_type(), execution_context.config().impl, prefer_hip_sgemm);
+         if (stream_ != nullptr) {
+             stream_->expand(build_ctx, plan_.graph());
+             stream_state_->allocate(execution_context.backend());
+@@ -1199,7 +1204,9 @@ runtime::AudioBuffer Qwen3SpeechTokenizerDecoderRuntime::decode(const Qwen3Speec
+                 *execution_context_,
+                 *constants_,
+                 graph_arena_bytes_,
+-                flash_attention_);
++                flash_attention_,
++                nullptr,
++                weights_->config.prefer_hip_sgemm);
+             graph_build_ms += engine::debug::elapsed_ms(build_start, Clock::now());
+             graph = std::move(replacement);
+             ++graph_rebuilds;
+diff --git a/src/framework/codecs/qwen3_decoder_lowering.h b/src/framework/codecs/qwen3_decoder_lowering.h
+new file mode 100644
+index 000000000..6073a67c8
+--- /dev/null
++++ b/src/framework/codecs/qwen3_decoder_lowering.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include "engine/framework/core/module.h"
++
++#include <string_view>
++
++namespace engine::codecs {
++
++inline void apply_qwen3_decoder_lowering(
++    ggml_cgraph * graph, const ggml_tensor * waveform_input,
++    core::BackendType backend, std::string_view impl, bool prefer_hip_sgemm) {
++    // gfx1151_v1 handles only unhinted matmuls. Do not override a selected implementation.
++    if (!prefer_hip_sgemm || backend != core::BackendType::Hip || (!impl.empty() && impl != "default")) return;
++
++    // Only the final waveform convolution stack. Changing the preceding
++    // ConvNeXt upsamplers can amplify rounding differences on long chunks.
++    constexpr int64_t min_work = 1LL << 29;
++    bool in_waveform_decoder = false;
++    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
++        auto * node = ggml_graph_node(graph, i);
++        if (!in_waveform_decoder) {
++            in_waveform_decoder = node == waveform_input;
++            continue;
++        }
++        if (node->op != GGML_OP_MUL_MAT || !ggml_is_matrix(node) ||
++            node->op_params[1] != GGML_MUL_MAT_LOWERING_DEFAULT ||
++            node->src[0]->type != GGML_TYPE_F32 || node->src[1]->type != GGML_TYPE_F32) {
++            continue;
++        }
++        // M * N * K >= min_work without overflowing the product.
++        const int64_t k = node->src[0]->ne[0];
++        if (k > 0 && ggml_nelements(node) > (min_work - 1) / k) {
++            ggml_mul_mat_set_lowering(node, GGML_MUL_MAT_LOWERING_HIP_F32_SGEMM);
++        }
++    }
++}
++
++}  // namespace engine::codecs
+diff --git a/src/models/qwen3_tts/session.cpp b/src/models/qwen3_tts/session.cpp
+index d5fa65f11..29ce02cb4 100644
+--- a/src/models/qwen3_tts/session.cpp
++++ b/src/models/qwen3_tts/session.cpp
+@@ -468,7 +468,7 @@ Qwen3TTSSession::Qwen3TTSSession(
+         assets_->config.talker.max_position_embeddings,
+         assets_->config.max_new_tokens);
+     const auto tokenizer_config = assets_->resources.parse_json("speech_tokenizer_config");
+-    const auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(tokenizer_config);
++    auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(tokenizer_config);
+     speech_decoder_code_groups_ = decoder_config.num_quantizers;
+     if (decoder_plan.impl == "rknn") {
+         if (perf.stateful_decoder) {
+@@ -479,6 +479,8 @@ Qwen3TTSSession::Qwen3TTSSession(
+             decoder_config.num_quantizers, decoder_config.head_dim,
+             decoder_config.sliding_window, decoder_config.rope_theta);
+     } else {
++        decoder_config.prefer_hip_sgemm = task_.mode == runtime::RunMode::Offline &&
++            conv_weight_storage_type_ == engine::assets::TensorStorageType::F32;
+         speech_decoder_ = std::make_unique<codecs::Qwen3SpeechTokenizerDecoderRuntime>(
+             assets_->speech_tokenizer_weights, decoder_config, execution_context(),
+             speech_decoder_graph_arena_bytes_, speech_decoder_constant_context_bytes_,
+diff --git a/tests/qwen3_tts/test_decoder_lowering.cpp b/tests/qwen3_tts/test_decoder_lowering.cpp
+new file mode 100644
+index 000000000..90c265628
+--- /dev/null
++++ b/tests/qwen3_tts/test_decoder_lowering.cpp
+@@ -0,0 +1,51 @@
++#include "../../src/framework/codecs/qwen3_decoder_lowering.h"
++#include "test_assert.h"
++
++#include <memory>
++
++int main() {
++    using engine::codecs::apply_qwen3_decoder_lowering;
++    using engine::core::BackendType;
++    using engine::test::require;
++
++    // Only tensor metadata is needed, even for the real decoder convolution shape.
++    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
++        ggml_init({1024 * 1024, nullptr, true}), ggml_free);
++    auto * graph = ggml_new_graph(ctx.get());
++    auto matmul = [&](int64_t m, ggml_type type = GGML_TYPE_F32, int64_t batch = 1) {
++        auto * a = ggml_new_tensor_3d(ctx.get(), type, 1024, m, batch);
++        auto * b = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 1024, 512, batch);
++        auto * out = ggml_mul_mat(ctx.get(), a, b);
++        ggml_build_forward_expand(graph, out);
++        return out;
++    };
++    auto * upsample = matmul(2048);
++    auto * waveform_input = ggml_dup(ctx.get(), upsample);
++    ggml_build_forward_expand(graph, waveform_input);
++    auto * boundary = matmul(1024);
++    auto * small = matmul(1023);
++    auto * mixed = matmul(1024, GGML_TYPE_F16);
++    auto * batched = matmul(1024, GGML_TYPE_F32, 2);
++    auto * hinted = matmul(1024);
++    ggml_mul_mat_set_hint(hinted, GGML_HINT_SRC0_IS_HADAMARD);
++
++    auto * kernel = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 7, 384, 384);
++    auto * input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 16480, 384, 1);
++    auto * conv = ggml_conv_1d(ctx.get(), kernel, input, 1, 3, 1);
++    ggml_build_forward_expand(graph, conv);
++    auto * projection = conv->src[0];
++    require(projection->op == GGML_OP_MUL_MAT, "expected a convolution matmul");
++
++    apply_qwen3_decoder_lowering(graph, waveform_input, BackendType::Hip, "", false);
++    apply_qwen3_decoder_lowering(graph, waveform_input, BackendType::Cuda, "", true);
++    apply_qwen3_decoder_lowering(graph, waveform_input, BackendType::Hip, "gfx1151_v1", true);
++    require(boundary->op_params[1] == GGML_MUL_MAT_LOWERING_DEFAULT, "expected opt-in HIP only");
++    apply_qwen3_decoder_lowering(graph, waveform_input, BackendType::Hip, "default", true);
++    for (auto * op : {boundary, projection}) {
++        require(op->op_params[1] == GGML_MUL_MAT_LOWERING_HIP_F32_SGEMM, "missing HIP SGEMM hint");
++    }
++    for (auto * op : {upsample, small, mixed, batched}) {
++        require(op->op_params[1] == GGML_MUL_MAT_LOWERING_DEFAULT, "unexpected HIP SGEMM hint");
++    }
++    require(hinted->op_params[1] == GGML_HINT_SRC0_IS_HADAMARD, "overwrote existing matmul hint");
++}
+diff --git a/tests/qwen3_tts/test_speech_decoder_streaming.cpp b/tests/qwen3_tts/test_speech_decoder_streaming.cpp
+index 407f7ebb1..42106d66f 100644
+--- a/tests/qwen3_tts/test_speech_decoder_streaming.cpp
++++ b/tests/qwen3_tts/test_speech_decoder_streaming.cpp
+@@ -4,7 +4,9 @@
+ #include "engine/framework/debug/profiler.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
++#include <iomanip>
+ #include <iostream>
+ #include <stdexcept>
+ 
+@@ -16,6 +18,7 @@ int main(int argc, char ** argv) {
+     try {
+         std::string model, text;
+         bool native = false;
++        bool compare_hip_sgemm = false;
+         auto conv_storage = engine::assets::TensorStorageType::F32;
+         engine::core::BackendConfig backend;
+         backend.threads = 8;
+@@ -25,6 +28,7 @@ int main(int argc, char ** argv) {
+             if (arg == "--model" && i + 1 < argc) model = argv[++i];
+             else if (arg == "--text" && i + 1 < argc) text = argv[++i];
+             else if (arg == "--native") native = true;
++            else if (arg == "--compare-hip-sgemm") compare_hip_sgemm = true;
+             else if (arg == "--conv-type" && i + 1 < argc) {
+                 const std::string value(argv[++i]);
+                 if (value == "f32") conv_storage = engine::assets::TensorStorageType::F32;
+@@ -34,15 +38,20 @@ int main(int argc, char ** argv) {
+             else if (arg == "--backend" && i + 1 < argc) {
+                 const std::string value(argv[++i]);
+                 if (value == "cuda") backend.type = engine::core::BackendType::Cuda;
++                else if (value == "hip") backend.type = engine::core::BackendType::Hip;
+                 else if (value == "cpu") backend.type = engine::core::BackendType::Cpu;
+                 else if (value == "vulkan") backend.type = engine::core::BackendType::Vulkan;
+-                else throw std::runtime_error("test backend must be cpu, cuda or vulkan");
++                else throw std::runtime_error("test backend must be cpu, cuda, hip or vulkan");
+             } else if (arg == "--log" && i + 1 < argc) {
+                 logging.enabled = true;
+                 logging.file_path = argv[++i];
+             } else throw std::runtime_error("unknown test argument: " + arg);
+         }
+         if (model.empty()) throw std::runtime_error("--model GGUF is required");
++        if (compare_hip_sgemm &&
++            (backend.type != engine::core::BackendType::Hip || conv_storage != engine::assets::TensorStorageType::F32)) {
++            throw std::runtime_error("--compare-hip-sgemm requires --backend hip --conv-type f32");
++        }
+         engine::debug::configure_logging(logging);
+         namespace qwen = engine::models::qwen3_tts;
+         auto assets = qwen::load_qwen3_tts_assets(model);
+@@ -81,10 +90,42 @@ int main(int argc, char ** argv) {
+             codes = step->generate(prompt_builder.build_prefill(request), request.generation).generated_codes;
+             if (codes.frames <= 23) throw std::runtime_error("test text generated too few speech frames");
+         }
++        auto config = engine::codecs::parse_qwen3_audio_tokenizer_decoder_config(
++            assets->resources.parse_json("speech_tokenizer_config"));
++        if (compare_hip_sgemm) {
++            // Use identical codes and warm both graphs. Timing is diagnostic, not a pass criterion.
++            auto decode = [&](bool prefer_sgemm) {
++                config.prefer_hip_sgemm = prefer_sgemm;
++                engine::codecs::Qwen3SpeechTokenizerDecoderRuntime decoder(
++                    assets->speech_tokenizer_weights, config, execution, arena, arena, storage, conv_storage, false);
++                decoder.decode(codes);
++                const auto start = std::chrono::steady_clock::now();
++                auto audio = decoder.decode(codes);
++                const auto elapsed_ms = engine::debug::elapsed_ms(start);
++                std::cout << "frames=" << codes.frames << " prefer_hip_sgemm=" << prefer_sgemm
++                          << " decode_ms=" << elapsed_ms << '\n';
++                return audio;
++            };
++            const auto reference = decode(false);
++            const auto result = decode(true);
++            if (reference.samples.empty() || result.samples.size() != reference.samples.size()) {
++                throw std::runtime_error("missing audio or decoder length mismatch");
++            }
++            double error = 0, energy = 0;
++            for (size_t i = 0; i < reference.samples.size(); ++i) {
++                const double expected = reference.samples[i];
++                const double delta = result.samples[i] - expected;
++                error += delta * delta;
++                energy += expected * expected;
++            }
++            if (!(energy > 0)) throw std::runtime_error("invalid reference audio");
++            const double relative = std::sqrt(error / energy);
++            std::cout << "relative_l2=" << std::scientific << std::setprecision(6) << relative << '\n';
++            if (!std::isfinite(relative) || relative > 1e-4) throw std::runtime_error("HIP SGEMM decoder mismatch");
++            return 0;
++        }
+         engine::codecs::Qwen3SpeechTokenizerDecoderRuntime decoder(
+-            assets->speech_tokenizer_weights,
+-            engine::codecs::parse_qwen3_audio_tokenizer_decoder_config(assets->resources.parse_json("speech_tokenizer_config")),
+-            execution, arena, arena, storage, conv_storage, false, true);
++            assets->speech_tokenizer_weights, config, execution, arena, arena, storage, conv_storage, false, true);
+         const auto reference = decoder.decode(codes);
+         const size_t samples_per_frame = reference.samples.size() / static_cast<size_t>(codes.frames);
+         if (samples_per_frame * codes.frames != reference.samples.size()) {
