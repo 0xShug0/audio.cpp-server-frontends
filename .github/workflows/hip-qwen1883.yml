@@ -1,4 +1,4 @@
-name: Qwen3 decoder HIP gfx1151 A-B
+name: Qwen3 HIP hipBLASLt on and off
 on:
   push:
     branches: [hip-test]
@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/tests/qwen1883/
+          sparse-checkout: .github/tests/halo_requests.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Prepare conda and verified runner-local Qwen weights
@@ -83,7 +83,8 @@ jobs:
           git -C source checkout --detach FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
           git -C source rev-parse HEAD > results/source.txt
-          git -C source apply --exclude='docs/*' "$GITHUB_WORKSPACE/.github/tests/qwen1883/rebase.patch"
+          ln -s "$DF_WORK/source/model_specs" "$DF_WORK/model_specs"
+          for mode in off on; do
           "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
             -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
@@ -96,36 +97,35 @@ jobs:
             -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF \
             -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON -DGGML_HIP_GRAPHS=ON \
             -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=qwen3_tts' \
-            -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=ON -DGGML_HIP_HIPBLASLT=ON -DENGINE_HIP_STRIX_HALO_OPTIMIZATIONS=OFF -DENGINE_ENABLE_CUDA_GRAPHS=OFF \
+            -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=OFF -DENGINE_BUILD_MODEL_TESTS=OFF -DGGML_HIP_HIPBLASLT="$mode" -DENGINE_HIP_STRIX_HALO_OPTIMIZATIONS=OFF -DENGINE_ENABLE_CUDA_GRAPHS=OFF \
             -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF \
             -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \
-            2>&1 | tee results/configure.log
-          cp source/build/debug/CMakeCache.txt results/
-      - name: Collect original gate and gfx1151 experiment sequentially
+            2>&1 | tee results/configure-$mode.log
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake --build source/build/debug --target audiocpp_cli --parallel 16 2>&1 | tee results/build-$mode.log
+          cp source/build/debug/CMakeCache.txt results/$mode-cache.txt
+          cp source/build/debug/bin/audiocpp_cli cli-$mode
+          done
+      - name: Warmed Qwen3 TTS HIP A-B-B-A
         run: |
           set -euo pipefail
           cd "$DF_WORK"
-          test -s source/model_specs/qwen3_tts.json
-          ln -s "$DF_WORK/source/model_specs" "$DF_WORK/model_specs"
-          ulimit -c 0
-          runenv=("$CONDA_EXE" run --no-capture-output -p "$DF_ENV")
-          exe=source/build/debug/bin/qwen3_tts_decoder_streaming_test
-          args=(--model "$DF_WORK/qwen.gguf" --backend hip --native --conv-type f32)
-          for gate in original relaxed; do
-            if [[ $gate == relaxed ]]; then
-              sed -i 's/cc == GGML_CUDA_CC_RDNA3_5 && ctx.impl/cc == (GGML_CUDA_CC_RDNA3_5 + 1) \&\& ctx.impl/' source/external/ggml/src/ggml-cuda/ggml-cuda.cu
-            fi
-            "${runenv[@]}" cmake --build source/build/debug --target qwen3_tts_decoder_streaming_test --parallel 16 2>&1 | tee results/build-$gate.log
-            sha256sum "$exe" > results/$gate.sha
-            ROCBLAS_LAYER=1 ROCBLAS_LOG_TRACE_PATH="$DF_WORK/results/$gate.trace" "${runenv[@]}" "$exe" "${args[@]}" --compare-hip-sgemm --log "$DF_WORK/results/$gate.log" >results/$gate.stdout 2>&1
-            if [[ $gate == original ]]; then continue; fi
-            for text in 'On Saturday morning the old clock stopped just before sunrise, and the streets were quiet.' 'Before we leave the station, please check the timetable and keep your ticket close at hand. Our train will stop at three small towns on the way to the coast.'; do
-              for i in 1 2 3; do
-                key=${#text}-$i
-                "${runenv[@]}" "$exe" "${args[@]}" --text "$text" --compare-hip-sgemm --log "$DF_WORK/results/$key.log" >results/$key.stdout 2>&1
-              done
-            done
-            "${runenv[@]}" "$exe" "${args[@]}" --log "$DF_WORK/results/stream.log" >results/stream.stdout 2>&1
+          mkdir -p inputs
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" python - <<'PY'
+          import json, os
+          cases = json.load(open(os.environ['GITHUB_WORKSPACE']+'/.github/tests/halo_requests.json'))
+          rows = []
+          for length in ('short','medium'):
+              text = next(c['text'] for c in cases if c['id']==f'{length}_1')
+              rows.extend(dict(id=f'{length}_{i}', text=text, seed=1234, voice_id='ryan', language='English') for i in ('warmup','1','2'))
+          with open('inputs/qwen-requests.json', 'w') as f:
+              json.dump(rows, f)
+          PY
+          for variant in off-a1 on-b1 on-b2 off-a2; do
+            mode="${variant%%-*}"
+            timeout 900 "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" "./cli-$mode" --task tts --family qwen3_tts \
+              --model "$DF_WORK/qwen.gguf" --backend hip --threads 4 \
+              --request-sequence inputs/qwen-requests.json --out-dir "results/qwen-warm-$variant" \
+              --log --metrics > "results/qwen-warm-$variant.log" 2>&1
           done
       - name: Upload raw logs
         if: always()
