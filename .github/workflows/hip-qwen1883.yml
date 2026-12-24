@@ -105,6 +105,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$DF_WORK"
+          test -s source/model_specs/qwen3_tts.json
+          ln -s "$DF_WORK/source/model_specs" "$DF_WORK/model_specs"
           ulimit -c 0
           runenv=("$CONDA_EXE" run --no-capture-output -p "$DF_ENV")
           exe=source/build/debug/bin/qwen3_tts_decoder_streaming_test
