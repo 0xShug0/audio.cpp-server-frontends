@@ -7,9 +7,13 @@ POST /v1/audio/transcriptions
 client_encoded_audio_request -> core_wav_audio_request
 ```
 
-It accepts MP3 and FLAC input through JSON paths or multipart uploads, decodes
-the file with miniaudio, writes a temporary WAV, rewrites the request to a
-core-compatible JSON request, then lets the core ASR handler run normally.
+It accepts MP3, FLAC and Ogg/Opus through JSON paths or multipart uploads.
+The frontend decodes the input to a temporary WAV and forwards it to the
+existing ASR handler. WAV input passes through unchanged.
+
+Use `.ogg`, `.oga` or `.opus` for Ogg/Opus. Extensionless inputs are detected
+from their headers. Opus decodes at 48 kHz. Ogg/Vorbis and WebM/Opus are
+unsupported.
 
 ## Build
 
@@ -21,15 +25,15 @@ cmake -S . -B build/debug \
   -DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode
 ```
 
-`audio_decode` uses the vendored miniaudio header and does not add a system
-library dependency.
+`audio_decode` uses miniaudio for MP3 and FLAC and libopusfile for Ogg/Opus.
+All decoder sources are vendored. No system codecs or FFmpeg are required.
 
 ## Open WebUI
 
 Use the standard (full) Open WebUI image, such as
 `ghcr.io/open-webui/open-webui:main`, for microphone transcription. Its slim
 images omit FFmpeg and bypass audio preprocessing, so browser recordings can
-reach audio.cpp as WebM and receive HTTP 400. This frontend accepts MP3/FLAC in
+reach audio.cpp as WebM and receive HTTP 400. This frontend accepts MP3, FLAC and Ogg/Opus in
 addition to the core's WAV input; it does not decode WebM/Opus.
 
 The full Open WebUI image can transcode these recordings to MP3 before sending
@@ -43,7 +47,7 @@ Multipart upload:
 ```bash
 curl http://127.0.0.1:8080/v1/audio/transcriptions \
   -F model=qwen3-asr \
-  -F file=@speech.mp3
+  -F file=@speech.ogg
 ```
 
 JSON path:

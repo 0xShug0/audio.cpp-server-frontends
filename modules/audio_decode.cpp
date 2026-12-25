@@ -7,6 +7,9 @@
 #include "engine/framework/audio/wav_writer.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/runtime/errors.h"
+
+#include <opusfile.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +54,7 @@ enum class EncodedAudioFormat {
     Unknown,
     Mp3,
     Flac,
+    OggOpus,
 };
 
 std::string lower_extension(const std::filesystem::path & path) {
@@ -61,6 +65,9 @@ EncodedAudioFormat format_from_extension(std::string_view ext) {
     if (ext == ".mp3" || ext == ".mpa" || ext == ".mpeg") {
         return EncodedAudioFormat::Mp3;
     }
+    if (ext == ".ogg" || ext == ".opus" || ext == ".oga") {
+        return EncodedAudioFormat::OggOpus;
+    }
     if (ext == ".flac") {
         return EncodedAudioFormat::Flac;
     }
@@ -69,6 +76,9 @@ EncodedAudioFormat format_from_extension(std::string_view ext) {
 
 EncodedAudioFormat sniff_format(std::string_view data) {
     const auto * bytes = reinterpret_cast<const uint8_t *>(data.data());
+    if (data.substr(0, 4) == "OggS" && op_test(nullptr, bytes, data.size()) == 0) {
+        return EncodedAudioFormat::OggOpus;
+    }
     if (data.size() >= 4 && bytes[0] == 'f' && bytes[1] == 'L' && bytes[2] == 'a' && bytes[3] == 'C') {
         return EncodedAudioFormat::Flac;
     }
@@ -92,6 +102,7 @@ ma_encoding_format miniaudio_encoding_format(EncodedAudioFormat format) {
             return ma_encoding_format_mp3;
         case EncodedAudioFormat::Flac:
             return ma_encoding_format_flac;
+        case EncodedAudioFormat::OggOpus:
         case EncodedAudioFormat::Unknown:
             break;
     }
@@ -104,6 +115,8 @@ std::string format_name(EncodedAudioFormat format) {
             return "MP3";
         case EncodedAudioFormat::Flac:
             return "FLAC";
+        case EncodedAudioFormat::OggOpus:
+            return "Ogg/Opus";
         case EncodedAudioFormat::Unknown:
             break;
     }
@@ -159,10 +172,45 @@ private:
     bool initialized_ = false;
 };
 
+engine::audio::WavData decode_ogg_opus(std::string_view label, std::string_view data) {
+    const auto * bytes = reinterpret_cast<const unsigned char *>(data.data());
+    std::unique_ptr<OggOpusFile, decltype(&op_free)> file(
+        op_open_memory(bytes, data.size(), nullptr), op_free);
+    if (!file) {
+        throw engine::runtime::InvalidRequestError("Invalid or unsupported Ogg/Opus input: " + std::string(label));
+    }
+
+    // Opus always decodes at 48 kHz. A single WAV cannot change channel count between links.
+    const int channels = op_channel_count(file.get(), 0);
+    for (int i = 1; i < op_link_count(file.get()); ++i) {
+        if (op_channel_count(file.get(), i) != channels) {
+            throw engine::runtime::InvalidRequestError("Ogg/Opus input changes channel count: " + std::string(label));
+        }
+    }
+
+    engine::audio::WavData audio{48000, channels, {}};
+    std::vector<float> buffer(5760 * channels);  // Maximum 120 ms Opus packet.
+    for (;;) {
+        const int frames = op_read_float(file.get(), buffer.data(), static_cast<int>(buffer.size()), nullptr);
+        if (frames == 0) break;
+        if (frames < 0) {
+            throw engine::runtime::InvalidRequestError("Failed to decode Ogg/Opus input: " + std::string(label));
+        }
+        audio.samples.insert(audio.samples.end(), buffer.begin(), buffer.begin() + frames * channels);
+    }
+    if (audio.samples.empty()) {
+        throw engine::runtime::InvalidRequestError("Empty Ogg/Opus input: " + std::string(label));
+    }
+    return audio;
+}
+
 engine::audio::WavData decode_encoded_audio(
     std::string_view label,
     std::string_view data,
     EncodedAudioFormat format) {
+    if (format == EncodedAudioFormat::OggOpus) {
+        return decode_ogg_opus(label, data);
+    }
     if (data.empty()) {
         throw std::runtime_error("empty " + format_name(format) + " input: " + std::string(label));
     }
