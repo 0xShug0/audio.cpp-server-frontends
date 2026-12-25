@@ -1,20 +1,34 @@
 # mp3_encode
 
-`mp3_encode` is a TTS output module:
+This optional frontend encodes completed mono or stereo WAV audio with LAME.
+GET `/v1/audio/formats` returns `{"formats":["wav","mp3"]}` when installed.
 
-```text
-pre:
-POST /v1/audio/speech
-client_mp3_speech_request -> core_wav_speech_request
+## Output options
 
-post:
-POST /v1/audio/speech
-core_wav_speech_response -> client_mp3_speech_response
+For non-streaming POST requests to `/v1/audio/speech` or `/v1/tasks/run`, set
+`"response_format":"mp3"` at the top level. Speech returns binary `audio/mpeg`.
+Task responses retain JSON and replace the Base64 WAV in `audio` and each
+`named_audio_outputs` entry with Base64 MP3. Converted tracks include
+`"format":"mp3"` and the encoded sample rate. Other fields stay intact.
+
+- Constant bitrate uses `"mp3_mode":"cbr","mp3_bitrate":320`. Supported kbps
+  values are 64, 96, 128, 160, 192, 224, 256 and 320. A bitrate implies CBR.
+- Variable bitrate uses `"mp3_mode":"vbr","mp3_quality":2`. V0 gives the
+  highest quality and V9 produces smaller files. The API defaults to V4.
+- Omit the format to preserve the normal response. Live streaming stays unchanged.
+
+## Export an existing WAV
+
+Studio keeps WAV for playback and history. For MP3 downloads and auto-save
+it sends the completed WAV back to the server, including after a streamed run.
+The WAV must fit the server's request body limit. No model is needed for conversion.
+
+```bash
+curl http://127.0.0.1:8080/v1/audio/encode \
+  -H 'Content-Type: audio/wav' \
+  -H 'X-MP3-Options: {"mp3_mode":"cbr","mp3_bitrate":320}' \
+  --data-binary @song.wav -o song.mp3
 ```
-
-It rewrites `response_format=mp3` to `response_format=wav` before the core TTS
-handler, then encodes the core WAV response with libmp3lame and returns
-`audio/mpeg`.
 
 ## Build
 
