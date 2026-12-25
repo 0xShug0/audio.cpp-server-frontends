@@ -31,8 +31,11 @@ endif()
 
 audiocpp_external_frontend_requested(audio_decode AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_DECODE)
 if (AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_DECODE)
+    add_subdirectory("${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/external/opus"
+        "${CMAKE_CURRENT_BINARY_DIR}/frontend-opus" EXCLUDE_FROM_ALL)
     audiocpp_register_server_frontend(audio_decode
         REGISTER_FUNCTION register_audio_decode_module
+        LIBRARIES frontend_opusfile
         SOURCES
             "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/modules/audio_decode.cpp"
         INCLUDE_DIRS
