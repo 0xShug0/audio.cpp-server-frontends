@@ -119,7 +119,7 @@ than a slim image so recordings can be transcoded before upload. See
 | Name | Type | Purpose | Docs |
 |---|---|---|---|
 | `bearer_auth` | pre-processing module | Require a bearer token and optionally restrict routes, before the core handler | [bearer_auth.md](docs/bearer_auth.md) |
-| `audio_decode` | pre-processing module | Accept MP3, FLAC and Ogg/Opus ASR input and rewrite it to core WAV input | [audio_decode.md](docs/audio_decode.md) |
+| `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus and WebM/Opus ASR input and rewrite it to core WAV input | [audio_decode.md](docs/audio_decode.md) |
 | `mp3_encode` | pre/post-processing module | Honor TTS `response_format=mp3` by encoding core WAV output to MP3 | [mp3_encode.md](docs/mp3_encode.md) |
 | `https` | listener capability | Serve the same in-process server over HTTPS | [https.md](docs/https.md) |
 | `websocket` | listener capability | Serve HTTP plus a WebSocket bridge to the same in-process handler | [websocket.md](docs/websocket.md) |

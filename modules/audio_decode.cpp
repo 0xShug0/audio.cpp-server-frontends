@@ -9,7 +9,11 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/errors.h"
 
+#include <nestegg/nestegg.h>
 #include <opusfile.h>
+
+#include <algorithm>
+#include <cmath>
 
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +59,7 @@ enum class EncodedAudioFormat {
     Mp3,
     Flac,
     OggOpus,
+    WebmOpus,
 };
 
 std::string lower_extension(const std::filesystem::path & path) {
@@ -68,6 +73,7 @@ EncodedAudioFormat format_from_extension(std::string_view ext) {
     if (ext == ".ogg" || ext == ".opus" || ext == ".oga") {
         return EncodedAudioFormat::OggOpus;
     }
+    if (ext == ".webm" || ext == ".weba") return EncodedAudioFormat::WebmOpus;
     if (ext == ".flac") {
         return EncodedAudioFormat::Flac;
     }
@@ -76,6 +82,9 @@ EncodedAudioFormat format_from_extension(std::string_view ext) {
 
 EncodedAudioFormat sniff_format(std::string_view data) {
     const auto * bytes = reinterpret_cast<const uint8_t *>(data.data());
+    if (data.substr(0, 4) == "\x1a\x45\xdf\xa3" && nestegg_sniff_webm(bytes, data.size()) == 1) {
+        return EncodedAudioFormat::WebmOpus;
+    }
     if (data.substr(0, 4) == "OggS" && op_test(nullptr, bytes, data.size()) == 0) {
         return EncodedAudioFormat::OggOpus;
     }
@@ -102,6 +111,7 @@ ma_encoding_format miniaudio_encoding_format(EncodedAudioFormat format) {
             return ma_encoding_format_mp3;
         case EncodedAudioFormat::Flac:
             return ma_encoding_format_flac;
+        case EncodedAudioFormat::WebmOpus:
         case EncodedAudioFormat::OggOpus:
         case EncodedAudioFormat::Unknown:
             break;
@@ -117,6 +127,8 @@ std::string format_name(EncodedAudioFormat format) {
             return "FLAC";
         case EncodedAudioFormat::OggOpus:
             return "Ogg/Opus";
+        case EncodedAudioFormat::WebmOpus:
+            return "WebM/Opus";
         case EncodedAudioFormat::Unknown:
             break;
     }
@@ -204,10 +216,108 @@ engine::audio::WavData decode_ogg_opus(std::string_view label, std::string_view 
     return audio;
 }
 
+engine::audio::WavData decode_webm_opus(std::string_view label, std::string_view data) {
+    using engine::runtime::InvalidRequestError;
+    struct Input {
+        std::string_view bytes;
+        int64_t position = 0;
+    } input{data};
+    nestegg_io io{
+        [](void * dst, size_t length, void * user) -> int64_t {
+            auto & in = *static_cast<Input *>(user);
+            const auto count = in.bytes.copy(static_cast<char *>(dst), length, static_cast<size_t>(in.position));
+            in.position += static_cast<int64_t>(count);
+            return static_cast<int64_t>(count);
+        },
+        [](int64_t offset, int origin, void * user) {
+            auto & in = *static_cast<Input *>(user);
+            const auto size = static_cast<int64_t>(in.bytes.size());
+            const auto base = origin == NESTEGG_SEEK_END ? size : origin == NESTEGG_SEEK_CUR ? in.position : 0;
+            if (offset < -base || offset > size - base) return -1;
+            in.position = base + offset;
+            return 0;
+        },
+        [](void * user) { return static_cast<Input *>(user)->position; },
+        &input,
+    };
+
+    nestegg * raw = nullptr;
+    if (nestegg_init(&raw, io, nullptr, -1) != 0) {
+        throw InvalidRequestError("Invalid WebM input: " + std::string(label));
+    }
+    std::unique_ptr<nestegg, decltype(&nestegg_destroy)> file(raw, nestegg_destroy);
+    unsigned tracks = 0;
+    nestegg_track_count(file.get(), &tracks);
+    unsigned track = 0;
+    while (track < tracks && nestegg_track_codec_id(file.get(), track) != NESTEGG_CODEC_OPUS) ++track;
+    if (track == tracks) throw InvalidRequestError("No Opus track in WebM input: " + std::string(label));
+
+    unsigned char * header = nullptr;
+    size_t length = 0;
+    OpusHead head{};
+    if (nestegg_track_codec_data(file.get(), track, 0, &header, &length) != 0 ||
+        opus_head_parse(&head, header, length) != 0) {
+        throw InvalidRequestError("Invalid WebM Opus header: " + std::string(label));
+    }
+    const int channels = head.channel_count;
+    int error = 0;
+    std::unique_ptr<OpusMSDecoder, decltype(&opus_multistream_decoder_destroy)> decoder(
+        opus_multistream_decoder_create(48000, channels, head.stream_count, head.coupled_count, head.mapping, &error),
+        opus_multistream_decoder_destroy);
+    if (!decoder || opus_multistream_decoder_ctl(decoder.get(), OPUS_SET_GAIN(head.output_gain)) != OPUS_OK) {
+        throw std::runtime_error("Failed to initialize WebM Opus decoder");
+    }
+
+    engine::audio::WavData audio{48000, channels, {}};
+    std::vector<float> buffer(5760 * channels);
+    // CodecDelay represents the same leading samples as OpusHead pre-skip.
+    int skip = head.pre_skip;
+    for (;;) {
+        nestegg_packet * next = nullptr;
+        const int status = nestegg_read_packet(file.get(), &next);
+        if (status == 0) break;
+        if (status < 0) throw InvalidRequestError("Invalid WebM packet: " + std::string(label));
+        std::unique_ptr<nestegg_packet, decltype(&nestegg_free_packet)> packet(next, nestegg_free_packet);
+        unsigned index = 0;
+        nestegg_packet_track(packet.get(), &index);
+        if (index != track) continue;
+
+        const auto start = audio.samples.size();
+        unsigned count = 0;
+        nestegg_packet_count(packet.get(), &count);
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned char * bytes = nullptr;
+            size_t size = 0;
+            if (nestegg_packet_data(packet.get(), i, &bytes, &size) != 0 || size == 0 || size > INT32_MAX) {
+                throw InvalidRequestError("Invalid WebM Opus frame: " + std::string(label));
+            }
+            const int frames = opus_multistream_decode_float(decoder.get(), bytes, static_cast<opus_int32>(size),
+                                                             buffer.data(), 5760, 0);
+            if (frames < 0) throw InvalidRequestError("Failed to decode WebM Opus frame: " + std::string(label));
+            const int drop = std::min(skip, frames);
+            skip -= drop;
+            audio.samples.insert(audio.samples.end(), buffer.begin() + drop * channels, buffer.begin() + frames * channels);
+        }
+        // DiscardPadding is signed nanoseconds for the entire block, including laced frames.
+        int64_t padding = 0;
+        if (nestegg_packet_discard_padding(packet.get(), &padding) == 0 && padding != 0) {
+            const auto trim = static_cast<size_t>(std::abs(static_cast<double>(padding)) * 48000 / 1e9 + 0.5);
+            if (trim > (audio.samples.size() - start) / channels) {
+                throw InvalidRequestError("Invalid WebM discard padding: " + std::string(label));
+            }
+            if (padding > 0) audio.samples.resize(audio.samples.size() - trim * channels);
+            else audio.samples.erase(audio.samples.begin() + start, audio.samples.begin() + start + trim * channels);
+        }
+    }
+    if (audio.samples.empty()) throw InvalidRequestError("Empty WebM Opus input: " + std::string(label));
+    return audio;
+}
+
 engine::audio::WavData decode_encoded_audio(
     std::string_view label,
     std::string_view data,
     EncodedAudioFormat format) {
+    if (format == EncodedAudioFormat::WebmOpus) return decode_webm_opus(label, data);
     if (format == EncodedAudioFormat::OggOpus) {
         return decode_ogg_opus(label, data);
     }

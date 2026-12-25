@@ -59,6 +59,8 @@ COPY audio.cpp/model_specs/ /app/model_specs/
 COPY audio.cpp/assets/ /app/assets/
 COPY audio.cpp/LICENSE /usr/share/doc/audio.cpp/LICENSE
 COPY frontends/LICENSE /usr/share/doc/audio.cpp-server-frontends/LICENSE
+COPY frontends/external/nestegg/LICENSE /usr/share/doc/audio.cpp-server-frontends/LICENSE.nestegg
+COPY frontends/external/opus/LICENSE.* /usr/share/doc/audio.cpp-server-frontends/
 ENV LD_LIBRARY_PATH=/app:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
 WORKDIR /app
 
