@@ -18,7 +18,7 @@ cmake -S . -B build/debug \
   -DCMAKE_BUILD_TYPE=Debug \
   -DAUDIOCPP_BUILD_SERVER_FRONTENDS=ON \
   -DAUDIOCPP_SERVER_FRONTENDS_DIR=/path/to/audio.cpp-server-frontends \
-  '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;mp3_encode'
+  '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;audio_encode;mp3_encode'
 ```
 
 `AUDIOCPP_SERVER_FRONTENDS_DIR` points at this package. It may be a sibling
@@ -30,7 +30,7 @@ compiled and linked into `audiocpp_server`.
 ## Docker images
 
 The **Docker (all frontends)** workflow builds CPU, Vulkan, CUDA 12.9.2, and CUDA 13.0.2 images
-for Linux amd64 and arm64. Use CUDA 13 for DGX Spark. The `audio_decode`, `mp3_encode`, `https`, and `websocket` modules below are compiled in. Images
+for Linux amd64 and arm64. Use CUDA 13 for DGX Spark. The `audio_decode`, `audio_encode`, `mp3_encode`, `https`, and `websocket` modules below are compiled in. Images
 use a Debug build and include all model families; no model weights are included.
 Plain HTTP remains the default; HTTPS and WebSocket listeners require explicit
 runtime selection.
@@ -119,7 +119,8 @@ than a slim image so recordings can be transcoded before upload. See
 | Name | Type | Purpose | Docs |
 |---|---|---|---|
 | `bearer_auth` | pre-processing module | Require a bearer token and optionally restrict routes, before the core handler | [bearer_auth.md](docs/bearer_auth.md) |
-| `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus and WebM/Opus ASR input and rewrite it to core WAV input | [audio_decode.md](docs/audio_decode.md) |
+| `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus, Ogg/Vorbis, WebM/Opus and MP4/M4A/MOV (AAC) ASR input and rewrite it to core WAV input (Ogg/Vorbis and MP4/M4A/MOV use `ffmpeg`) | [audio_decode.md](docs/audio_decode.md) |
+| `audio_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as Ogg/Opus, WebM/Opus, Ogg/Vorbis or M4A (AAC) using `ffmpeg`; list before `mp3_encode` | [audio_encode.md](docs/audio_encode.md) |
 | `mp3_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as MP3 | [mp3_encode.md](docs/mp3_encode.md) |
 | `https` | listener capability | Serve the same in-process server over HTTPS | [https.md](docs/https.md) |
 | `websocket` | listener capability | Serve HTTP plus a WebSocket bridge to the same in-process handler | [websocket.md](docs/websocket.md) |

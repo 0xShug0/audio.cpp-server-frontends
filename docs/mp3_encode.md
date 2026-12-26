@@ -1,7 +1,9 @@
 # mp3_encode
 
 This optional frontend encodes completed mono or stereo WAV audio with LAME.
-GET `/v1/audio/formats` returns `{"formats":["wav","mp3"]}` when installed.
+GET `/v1/audio/formats` returns `{"formats":["wav","mp3"]}` when installed, or
+the union of every encoder module's formats when other encoders such as
+[audio_encode](audio_encode.md) are also enabled.
 
 ## Output options
 
@@ -29,6 +31,10 @@ curl http://127.0.0.1:8080/v1/audio/encode \
   -H 'X-MP3-Options: {"mp3_mode":"cbr","mp3_bitrate":320}' \
   --data-binary @song.wav -o song.mp3
 ```
+
+Without `format`, `/v1/audio/encode` returns MP3. A `format` query naming another
+encoder format, such as `m4a`, requires the [audio_encode](audio_encode.md)
+module; with only `mp3_encode` enabled it returns 400 `invalid_request_error`.
 
 ## Build
 
