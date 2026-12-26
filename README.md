@@ -119,7 +119,7 @@ than a slim image so recordings can be transcoded before upload. See
 | Name | Type | Purpose | Docs |
 |---|---|---|---|
 | `bearer_auth` | pre-processing module | Require a bearer token and optionally restrict routes, before the core handler | [bearer_auth.md](docs/bearer_auth.md) |
-| `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus and WebM/Opus ASR input and rewrite it to core WAV input | [audio_decode.md](docs/audio_decode.md) |
+| `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus, WebM/Opus and MP4/M4A/MOV (AAC) ASR input and rewrite it to core WAV input | [audio_decode.md](docs/audio_decode.md) |
 | `audio_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as Ogg/Opus, WebM/Opus, Ogg/Vorbis or M4A (AAC) using `ffmpeg`; list before `mp3_encode` | [audio_encode.md](docs/audio_encode.md) |
 | `mp3_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as MP3 | [mp3_encode.md](docs/mp3_encode.md) |
 | `https` | listener capability | Serve the same in-process server over HTTPS | [https.md](docs/https.md) |

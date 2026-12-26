@@ -2,6 +2,7 @@
 #include "multipart.h"
 
 #include "common.h"
+#include "encoded_audio_common.h"
 
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/audio/wav_writer.h"
@@ -60,6 +61,9 @@ enum class EncodedAudioFormat {
     Flac,
     OggOpus,
     WebmOpus,
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    Mp4Aac,
+#endif
 };
 
 std::string lower_extension(const std::filesystem::path & path) {
@@ -77,6 +81,11 @@ EncodedAudioFormat format_from_extension(std::string_view ext) {
     if (ext == ".flac") {
         return EncodedAudioFormat::Flac;
     }
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    if (ext == ".mp4" || ext == ".m4a" || ext == ".mov") {
+        return EncodedAudioFormat::Mp4Aac;
+    }
+#endif
     return EncodedAudioFormat::Unknown;
 }
 
@@ -97,6 +106,11 @@ EncodedAudioFormat sniff_format(std::string_view data) {
     if (data.size() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0u) == 0xe0u) {
         return EncodedAudioFormat::Mp3;
     }
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    if (data.size() >= 8 && data.substr(4, 4) == "ftyp") {
+        return EncodedAudioFormat::Mp4Aac;
+    }
+#endif
     return EncodedAudioFormat::Unknown;
 }
 
@@ -113,6 +127,9 @@ ma_encoding_format miniaudio_encoding_format(EncodedAudioFormat format) {
             return ma_encoding_format_flac;
         case EncodedAudioFormat::WebmOpus:
         case EncodedAudioFormat::OggOpus:
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+        case EncodedAudioFormat::Mp4Aac:
+#endif
         case EncodedAudioFormat::Unknown:
             break;
     }
@@ -129,6 +146,10 @@ std::string format_name(EncodedAudioFormat format) {
             return "Ogg/Opus";
         case EncodedAudioFormat::WebmOpus:
             return "WebM/Opus";
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+        case EncodedAudioFormat::Mp4Aac:
+            return "MP4/AAC";
+#endif
         case EncodedAudioFormat::Unknown:
             break;
     }
@@ -313,10 +334,65 @@ engine::audio::WavData decode_webm_opus(std::string_view label, std::string_view
     return audio;
 }
 
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+std::string trim_error_text(std::string text) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const auto last = text.find_last_not_of(" \t\r\n");
+    return text.substr(first, last - first + 1);
+}
+
+engine::audio::WavData decode_mp4_aac(std::string_view label, std::string_view data) {
+    using engine::runtime::InvalidRequestError;
+    const auto invalid = [&label](const std::string & detail) {
+        return InvalidRequestError(
+            "Invalid or unsupported MP4/AAC input: " + std::string(label) +
+            (detail.empty() ? std::string() : ": " + detail));
+    };
+    if (!frontends::ffmpeg_available()) {
+        throw InvalidRequestError("MP4/AAC input requires the ffmpeg executable: " + std::string(label));
+    }
+
+    frontends::TemporaryAudioFile input("m4a");
+    frontends::TemporaryAudioFile output("wav");
+    {
+        std::ofstream file(input.path(), std::ios::binary | std::ios::trunc);
+        if (!file) {
+            throw std::runtime_error("failed to open temporary MP4/AAC input: " + input.path().string());
+        }
+        if (!data.empty()) {
+            file.write(data.data(), static_cast<std::streamsize>(data.size()));
+        }
+        if (!file) {
+            throw std::runtime_error("failed to write temporary MP4/AAC input: " + input.path().string());
+        }
+    }
+
+    const auto result = frontends::run_ffmpeg({
+        "-i", input.path().string(),
+        "-map", "0:a:0",
+        "-c:a", "pcm_s16le",
+        "-f", "wav",
+        output.path().string(),
+    });
+    if (result.exit_code != 0) {
+        throw invalid(trim_error_text(result.stderr_text));
+    }
+    try {
+        return engine::audio::read_wav_f32(output.path());
+    } catch (const std::exception & e) {
+        throw invalid(e.what());
+    }
+}
+#endif
+
 engine::audio::WavData decode_encoded_audio(
     std::string_view label,
     std::string_view data,
     EncodedAudioFormat format) {
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    if (format == EncodedAudioFormat::Mp4Aac) return decode_mp4_aac(label, data);
+#endif
     if (format == EncodedAudioFormat::WebmOpus) return decode_webm_opus(label, data);
     if (format == EncodedAudioFormat::OggOpus) {
         return decode_ogg_opus(label, data);
