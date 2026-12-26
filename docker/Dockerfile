@@ -31,7 +31,7 @@ RUN cmake -S . -B build/debug -G Ninja \
     -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=ON \
     -DAUDIOCPP_BUILD_SERVER_FRONTENDS=ON \
     -DAUDIOCPP_SERVER_FRONTENDS_DIR=/src/frontends \
-    '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;mp3_encode;https;websocket' \
+    '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;audio_encode;mp3_encode;https;websocket' \
     -DENGINE_BUILD_EXAMPLES=OFF \
     -DENGINE_BUILD_TESTS=OFF \
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
