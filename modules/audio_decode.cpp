@@ -294,7 +294,8 @@ engine::audio::WavData decode_webm_opus(std::string_view label, std::string_view
             const int frames = opus_multistream_decode_float(decoder.get(), bytes, static_cast<opus_int32>(size),
                                                              buffer.data(), 5760, 0);
             if (frames < 0) throw InvalidRequestError("Failed to decode WebM Opus frame: " + std::string(label));
-            const int drop = std::min(skip, frames);
+            // Parentheses keep windows.h's min() macro from expanding std::min.
+            const int drop = (std::min)(skip, frames);
             skip -= drop;
             audio.samples.insert(audio.samples.end(), buffer.begin() + drop * channels, buffer.begin() + frames * channels);
         }
