@@ -520,7 +520,13 @@ std::optional<std::filesystem::path> convert_path_if_encoded_audio(
     if (format == EncodedAudioFormat::Unknown) {
         format = sniff_format(bytes);
         if (format == EncodedAudioFormat::Unknown) {
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+            // Keep the previous Ogg/Opus rejection for unreadable .ogg/.oga files.
+            if (!sniff_ogg) return std::nullopt;
+            format = EncodedAudioFormat::OggOpus;
+#else
             return std::nullopt;
+#endif
         }
     }
     const auto decoded = decode_encoded_audio(path.string(), bytes, format);
@@ -538,7 +544,8 @@ EncodedAudioFormat upload_format(const MultipartPart & part) {
     }
 #if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
     if (ext == ".ogg" || ext == ".oga") {
-        return sniff_format(part.data);
+        const auto sniffed = sniff_format(part.data);
+        return sniffed == EncodedAudioFormat::Unknown ? EncodedAudioFormat::OggOpus : sniffed;
     }
 #endif
     return ext.empty() ? sniff_format(part.data) : EncodedAudioFormat::Unknown;
