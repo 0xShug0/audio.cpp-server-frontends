@@ -1,5 +1,5 @@
 diff --git a/external/ggml/src/ggml-cuda/convert.cu b/external/ggml/src/ggml-cuda/convert.cu
-index c4df91a36..1aced77ca 100644
+index c4df91a36..9b0208560 100644
 --- a/external/ggml/src/ggml-cuda/convert.cu
 +++ b/external/ggml/src/ggml-cuda/convert.cu
 @@ -1,4 +1,5 @@
@@ -8,7 +8,7 @@ index c4df91a36..1aced77ca 100644
  #include "dequantize.cuh"
  
  #include <cstdint>
-@@ -140,155 +141,27 @@ static __global__ void dequantize_block_q4_1(const void * __restrict__ vx, dst_t
+@@ -140,251 +141,52 @@ static __global__ void dequantize_block_q4_1(const void * __restrict__ vx, dst_t
  
  template<typename dst_t>
  static __global__ void dequantize_block_q2_K(const void * __restrict__ vx, dst_t * __restrict__ yy) {
@@ -169,11 +169,133 @@ index c4df91a36..1aced77ca 100644
  }
  
  template<typename dst_t>
+ static __global__ void dequantize_block_iq2_xxs(const void * __restrict__ vx, dst_t * __restrict__ yy) {
+-
+-    const int64_t i   = blockIdx.x;
+-    const block_iq2_xxs * x = (const block_iq2_xxs  *) vx;
+-
+-    const int64_t tid = threadIdx.x;
+-    const int64_t il = tid/8; // 0...3
+-    const int64_t ib = tid%8; // 0...7
+-    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
+-    const uint16_t * q2 = x[i].qs + 4*ib;
+-    const uint8_t  * aux8 = (const uint8_t *)q2;
+-    const uint8_t  * grid = (const uint8_t *)(iq2xxs_grid + aux8[il]);
+-    const uint32_t aux32 = q2[2] | (q2[3] << 16);
+-    const float d = (float)x[i].d * (0.5f + (aux32 >> 28)) * 0.25f;
+-    const uint8_t signs = ksigns_iq2xs[(aux32 >> 7*il) & 127];
+-    for (int j = 0; j < 8; ++j) y[j] = d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f);
++    dequantize_iq2_xxs(vx, yy, blockIdx.x);
+ }
+ 
+ template<typename dst_t>
+ static __global__ void dequantize_block_iq2_xs(const void * __restrict__ vx, dst_t * __restrict__ yy) {
+-
+-    const int64_t i   = blockIdx.x;
+-    const block_iq2_xs * x = (const block_iq2_xs *) vx;
+-
+-    const int64_t tid = threadIdx.x;
+-    const int64_t il = tid/8; // 0...3
+-    const int64_t ib = tid%8; // 0...7
+-    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
+-    const uint16_t * q2 = x[i].qs + 4*ib;
+-    const uint8_t  * grid = (const uint8_t *)(iq2xs_grid + (q2[il] & 511));
+-    const float d = (float)x[i].d * (0.5f + ((x[i].scales[ib] >> 4*(il/2)) & 0xf)) * 0.25f;
+-    const uint8_t signs = ksigns_iq2xs[q2[il] >> 9];
+-    for (int j = 0; j < 8; ++j) y[j] = d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f);
++    dequantize_iq2_xs(vx, yy, blockIdx.x);
+ }
+ 
+ template<typename dst_t>
+ static __global__ void dequantize_block_iq2_s(const void * __restrict__ vx, dst_t * __restrict__ yy) {
+-
+-    const int64_t i   = blockIdx.x;
+-    const block_iq2_s * x = (const block_iq2_s *) vx;
+-
+-    const int64_t tid = threadIdx.x;
+-    const int64_t il = tid/8; // 0...3
+-    const int64_t ib = tid%8; // 0...7
+-    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
+-    const uint8_t * grid = (const uint8_t *)(iq2s_grid + (x[i].qs[4*ib+il] | ((x[i].qh[ib] << (8-2*il)) & 0x300)));
+-    const float d = (float)x[i].d * (0.5f + ((x[i].scales[ib] >> 4*(il/2)) & 0xf)) * 0.25f;
+-    const uint8_t signs = x[i].qs[QK_K/8+4*ib+il];
+-    for (int j = 0; j < 8; ++j) y[j] = d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f);
++    dequantize_iq2_s(vx, yy, blockIdx.x);
+ }
+ 
+ template<typename dst_t>
+ static __global__ void dequantize_block_iq3_xxs(const void * __restrict__ vx, dst_t * __restrict__ yy) {
+-
+-    const int64_t i   = blockIdx.x;
+-    const block_iq3_xxs * x = (const block_iq3_xxs  *) vx;
+-
+-    const int64_t tid = threadIdx.x;
+-    const int64_t il = tid/8; // 0...3
+-    const int64_t ib = tid%8; // 0...7
+-    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
+-    const uint8_t  * q3 = x[i].qs + 8*ib;
+-    const uint16_t * gas = (const uint16_t *)(x[i].qs + QK_K/4) + 2*ib;
+-    const uint8_t  * grid1 = (const uint8_t *)(iq3xxs_grid + q3[2*il+0]);
+-    const uint8_t  * grid2 = (const uint8_t *)(iq3xxs_grid + q3[2*il+1]);
+-    const uint32_t aux32 = gas[0] | (gas[1] << 16);
+-    const float d = (float)x[i].d * (0.5f + (aux32 >> 28)) * 0.5f;
+-    const uint8_t signs = ksigns_iq2xs[(aux32 >> 7*il) & 127];
+-    for (int j = 0; j < 4; ++j) {
+-        y[j+0] = d * grid1[j] * (signs & kmask_iq2xs[j+0] ? -1.f : 1.f);
+-        y[j+4] = d * grid2[j] * (signs & kmask_iq2xs[j+4] ? -1.f : 1.f);
+-    }
++    dequantize_iq3_xxs(vx, yy, blockIdx.x);
+ }
+ 
+ template<typename dst_t>
+ static __global__ void dequantize_block_iq3_s(const void * __restrict__ vx, dst_t * __restrict__ yy) {
+-
+-    const int64_t i   = blockIdx.x;
+-    const block_iq3_s * x = (const block_iq3_s *) vx;
+-
+-    const int64_t tid = threadIdx.x;
+-    const int64_t il = tid/8; // 0...3
+-    const int64_t ib = tid%8; // 0...7
+-    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
+-    const uint8_t * qs = x[i].qs + 8*ib;
+-    const uint8_t * grid1 = (const uint8_t *)(iq3s_grid + (qs[2*il+0] | ((x[i].qh[ib] << (8-2*il)) & 256)));
+-    const uint8_t * grid2 = (const uint8_t *)(iq3s_grid + (qs[2*il+1] | ((x[i].qh[ib] << (7-2*il)) & 256)));
+-    const float d = (float)x[i].d * (1 + 2*((x[i].scales[ib/2] >> 4*(ib%2)) & 0xf));
+-    const uint8_t signs = x[i].signs[4*ib + il];
+-    for (int j = 0; j < 4; ++j) {
+-        y[j+0] = d * grid1[j] * (signs & kmask_iq2xs[j+0] ? -1.f : 1.f);
+-        y[j+4] = d * grid2[j] * (signs & kmask_iq2xs[j+4] ? -1.f : 1.f);
+-    }
++    dequantize_iq3_s(vx, yy, blockIdx.x);
+ }
+ 
+ template<typename dst_t>
+@@ -453,19 +255,7 @@ static __global__ void dequantize_block_iq4_nl(const void * __restrict__ vx, dst
+ 
+ template<typename dst_t>
+ static __global__ void dequantize_block_iq4_xs(const void * __restrict__ vx, dst_t * __restrict__ yy) {
+-    const int64_t i   = blockIdx.x;
+-    const block_iq4_xs * x = (const block_iq4_xs *)vx;
+-
+-    const int64_t tid = threadIdx.x;
+-    const int64_t il = tid/8; // 0...3
+-    const int64_t ib = tid%8; // 0...7
+-    dst_t * y = yy + i*QK_K + 32*ib + 4*il;
+-    const uint8_t  * q4 = x[i].qs + 16*ib + 4*il;
+-    const float d = (float)x[i].d * ((((x[i].scales_l[ib/2] >> 4*(ib%2)) & 0xf) | (((x[i].scales_h >> 2*ib) & 3) << 4)) - 32);
+-    for (int j = 0; j < 4; ++j) {
+-        y[j+ 0] = d * kvalues_iq4nl[q4[j] & 0xf];
+-        y[j+16] = d * kvalues_iq4nl[q4[j] >>  4];
+-    }
++    dequantize_iq4_xs(vx, yy, blockIdx.x);
+ }
+ 
+ template<typename dst_t>
 diff --git a/external/ggml/src/ggml-cuda/getrows.cu b/external/ggml/src/ggml-cuda/getrows.cu
-index 805e0f9a7..1f4295311 100644
+index 805e0f9a7..5d710c1b7 100644
 --- a/external/ggml/src/ggml-cuda/getrows.cu
 +++ b/external/ggml/src/ggml-cuda/getrows.cu
-@@ -1,6 +1,41 @@
+@@ -1,6 +1,50 @@
  #include "getrows.cuh"
  #include "dequantize.cuh"
  #include "convert.cuh"
@@ -212,10 +334,19 @@ index 805e0f9a7..1f4295311 100644
 +        nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t),
 +        nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t));
 +}
++
++// IQ4_NL rows can be as short as 32 elements, unlike the 256-element super-block formats.
++static __device__ __forceinline__ void dequantize_iq4_nl(const void * vx, int64_t ib, int iqs, float2 & v) {
++    const block_iq4_nl & block = static_cast<const block_iq4_nl *>(vx)[ib];
++    const float d = block.d;
++    const uint8_t q = block.qs[iqs];
++    v.x = d * kvalues_iq4nl[q & 0xf];
++    v.y = d * kvalues_iq4nl[q >> 4];
++}
  
  template<int qk, int qr, dequantize_kernel_t dequantize_kernel, typename dst_t>
  static __global__ void k_get_rows(
-@@ -213,8 +248,27 @@ static void ggml_cuda_get_rows_switch_src0_type(
+@@ -213,8 +257,55 @@ static void ggml_cuda_get_rows_switch_src0_type(
              get_rows_cuda_q<QK8_0, QR8_0, dequantize_q8_0>(src0_d, src1_d, dst_d,
                  ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
              break;
@@ -239,16 +370,44 @@ index 805e0f9a7..1f4295311 100644
 +            get_rows_cuda_kq<64, dst_t, dequantize_q6_K<dst_t>>(src0_d, src1_d, dst_d,
 +                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
 +            break;
++        case GGML_TYPE_IQ2_XXS:
++            get_rows_cuda_kq<32, dst_t, dequantize_iq2_xxs<dst_t>>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
++        case GGML_TYPE_IQ2_XS:
++            get_rows_cuda_kq<32, dst_t, dequantize_iq2_xs<dst_t>>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
++        case GGML_TYPE_IQ2_S:
++            get_rows_cuda_kq<32, dst_t, dequantize_iq2_s<dst_t>>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
++        case GGML_TYPE_IQ3_XXS:
++            get_rows_cuda_kq<32, dst_t, dequantize_iq3_xxs<dst_t>>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
++        case GGML_TYPE_IQ3_S:
++            get_rows_cuda_kq<32, dst_t, dequantize_iq3_s<dst_t>>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
++        case GGML_TYPE_IQ4_NL:
++            get_rows_cuda_q<QK4_NL, QR4_NL, dequantize_iq4_nl>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
++        case GGML_TYPE_IQ4_XS:
++            get_rows_cuda_kq<32, dst_t, dequantize_iq4_xs<dst_t>>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
          default:
 -            // TODO: k-quants
              GGML_ABORT("%s: unsupported src0 type: %s\n", __func__, ggml_type_name(src0_type));
              break;
      }
 diff --git a/external/ggml/src/ggml-cuda/ggml-cuda.cu b/external/ggml/src/ggml-cuda/ggml-cuda.cu
-index 698204539..5ae2b5202 100644
+index 698204539..0fbf4e9b2 100644
 --- a/external/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/external/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -6012,6 +6012,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -6012,6 +6012,18 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                      case GGML_TYPE_Q4_1:
                      case GGML_TYPE_Q5_0:
                      case GGML_TYPE_Q5_1:
@@ -257,31 +416,42 @@ index 698204539..5ae2b5202 100644
 +                    case GGML_TYPE_Q4_K:
 +                    case GGML_TYPE_Q5_K:
 +                    case GGML_TYPE_Q6_K:
++                    case GGML_TYPE_IQ2_XXS:
++                    case GGML_TYPE_IQ2_XS:
++                    case GGML_TYPE_IQ2_S:
++                    case GGML_TYPE_IQ3_XXS:
++                    case GGML_TYPE_IQ3_S:
++                    case GGML_TYPE_IQ4_NL:
++                    case GGML_TYPE_IQ4_XS:
                      case GGML_TYPE_Q8_0:
                          return true;
                      default:
 diff --git a/external/ggml/tests/test-backend-ops.cpp b/external/ggml/tests/test-backend-ops.cpp
-index ac7f22d2d..86fd183be 100644
+index ac7f22d2d..f7815445e 100644
 --- a/external/ggml/tests/test-backend-ops.cpp
 +++ b/external/ggml/tests/test-backend-ops.cpp
-@@ -7892,6 +7892,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -7892,6 +7892,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
          test_cases.emplace_back(new test_get_rows(type,     256,   5,         4, 700, 100, false));
      }
  
-+    for (ggml_type type : {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K}) {
++    for (ggml_type type : {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K,
++                           GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS,
++                           GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS}) {
 +        test_cases.emplace_back(new test_get_rows(type, 1024, 2049, 1, 1, 1, false));
 +        test_cases.emplace_back(new test_get_rows(type, 768, 17, 12, 3, 2, true));
 +    }
 +
++    test_cases.emplace_back(new test_get_rows(GGML_TYPE_IQ4_NL, 32, 17, 4, 1, 1, false));
++    test_cases.emplace_back(new test_get_rows(GGML_TYPE_IQ4_NL, 288, 17, 8, 3, 2, true));
      test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 1, 8, 2, 1, 1, false));
      for (ggml_type type : all_types) {
          for (int b : {1, 7}) {
 diff --git a/external/ggml/src/ggml-cuda/dequantize-k.cuh b/external/ggml/src/ggml-cuda/dequantize-k.cuh
 new file mode 100644
-index 000000000..f8bf6377f
+index 000000000..e1178072c
 --- /dev/null
 +++ b/external/ggml/src/ggml-cuda/dequantize-k.cuh
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,251 @@
 +#pragma once
 +
 +#include "common.cuh"
@@ -430,4 +600,106 @@ index 000000000..f8bf6377f
 +    y[32] = d * sc[2] * ((int8_t)((ql[32] & 0xF) | (((qh >> 2) & 3) << 4)) - 32);
 +    y[64] = d * sc[4] * ((int8_t)((ql[ 0]  >> 4) | (((qh >> 4) & 3) << 4)) - 32);
 +    y[96] = d * sc[6] * ((int8_t)((ql[32]  >> 4) | (((qh >> 6) & 3) << 4)) - 32);
++}
++
++template<typename dst_t>
++static __device__ __forceinline__ void dequantize_iq2_xxs(const void * __restrict__ vx, dst_t * __restrict__ yy, int64_t i) {
++    const block_iq2_xxs * x = (const block_iq2_xxs  *) vx;
++
++    const int64_t tid = threadIdx.x;
++    const int64_t il = tid/8; // 0...3
++    const int64_t ib = tid%8; // 0...7
++    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
++    const uint16_t * q2 = x[i].qs + 4*ib;
++    const uint8_t  * aux8 = (const uint8_t *)q2;
++    const uint8_t  * grid = (const uint8_t *)(iq2xxs_grid + aux8[il]);
++    const uint32_t aux32 = q2[2] | (q2[3] << 16);
++    const float d = (float)x[i].d * (0.5f + (aux32 >> 28)) * 0.25f;
++    const uint8_t signs = ksigns_iq2xs[(aux32 >> 7*il) & 127];
++    for (int j = 0; j < 8; ++j) y[j] = d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f);
++}
++
++template<typename dst_t>
++static __device__ __forceinline__ void dequantize_iq2_xs(const void * __restrict__ vx, dst_t * __restrict__ yy, int64_t i) {
++    const block_iq2_xs * x = (const block_iq2_xs *) vx;
++
++    const int64_t tid = threadIdx.x;
++    const int64_t il = tid/8; // 0...3
++    const int64_t ib = tid%8; // 0...7
++    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
++    const uint16_t * q2 = x[i].qs + 4*ib;
++    const uint8_t  * grid = (const uint8_t *)(iq2xs_grid + (q2[il] & 511));
++    const float d = (float)x[i].d * (0.5f + ((x[i].scales[ib] >> 4*(il/2)) & 0xf)) * 0.25f;
++    const uint8_t signs = ksigns_iq2xs[q2[il] >> 9];
++    for (int j = 0; j < 8; ++j) y[j] = d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f);
++}
++
++template<typename dst_t>
++static __device__ __forceinline__ void dequantize_iq2_s(const void * __restrict__ vx, dst_t * __restrict__ yy, int64_t i) {
++    const block_iq2_s * x = (const block_iq2_s *) vx;
++
++    const int64_t tid = threadIdx.x;
++    const int64_t il = tid/8; // 0...3
++    const int64_t ib = tid%8; // 0...7
++    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
++    const uint8_t * grid = (const uint8_t *)(iq2s_grid + (x[i].qs[4*ib+il] | ((x[i].qh[ib] << (8-2*il)) & 0x300)));
++    const float d = (float)x[i].d * (0.5f + ((x[i].scales[ib] >> 4*(il/2)) & 0xf)) * 0.25f;
++    const uint8_t signs = x[i].qs[QK_K/8+4*ib+il];
++    for (int j = 0; j < 8; ++j) y[j] = d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f);
++}
++
++template<typename dst_t>
++static __device__ __forceinline__ void dequantize_iq3_xxs(const void * __restrict__ vx, dst_t * __restrict__ yy, int64_t i) {
++    const block_iq3_xxs * x = (const block_iq3_xxs  *) vx;
++
++    const int64_t tid = threadIdx.x;
++    const int64_t il = tid/8; // 0...3
++    const int64_t ib = tid%8; // 0...7
++    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
++    const uint8_t  * q3 = x[i].qs + 8*ib;
++    const uint16_t * gas = (const uint16_t *)(x[i].qs + QK_K/4) + 2*ib;
++    const uint8_t  * grid1 = (const uint8_t *)(iq3xxs_grid + q3[2*il+0]);
++    const uint8_t  * grid2 = (const uint8_t *)(iq3xxs_grid + q3[2*il+1]);
++    const uint32_t aux32 = gas[0] | (gas[1] << 16);
++    const float d = (float)x[i].d * (0.5f + (aux32 >> 28)) * 0.5f;
++    const uint8_t signs = ksigns_iq2xs[(aux32 >> 7*il) & 127];
++    for (int j = 0; j < 4; ++j) {
++        y[j+0] = d * grid1[j] * (signs & kmask_iq2xs[j+0] ? -1.f : 1.f);
++        y[j+4] = d * grid2[j] * (signs & kmask_iq2xs[j+4] ? -1.f : 1.f);
++    }
++}
++
++template<typename dst_t>
++static __device__ __forceinline__ void dequantize_iq3_s(const void * __restrict__ vx, dst_t * __restrict__ yy, int64_t i) {
++    const block_iq3_s * x = (const block_iq3_s *) vx;
++
++    const int64_t tid = threadIdx.x;
++    const int64_t il = tid/8; // 0...3
++    const int64_t ib = tid%8; // 0...7
++    dst_t * y = yy + i*QK_K + 32*ib + 8*il;
++    const uint8_t * qs = x[i].qs + 8*ib;
++    const uint8_t * grid1 = (const uint8_t *)(iq3s_grid + (qs[2*il+0] | ((x[i].qh[ib] << (8-2*il)) & 256)));
++    const uint8_t * grid2 = (const uint8_t *)(iq3s_grid + (qs[2*il+1] | ((x[i].qh[ib] << (7-2*il)) & 256)));
++    const float d = (float)x[i].d * (1 + 2*((x[i].scales[ib/2] >> 4*(ib%2)) & 0xf));
++    const uint8_t signs = x[i].signs[4*ib + il];
++    for (int j = 0; j < 4; ++j) {
++        y[j+0] = d * grid1[j] * (signs & kmask_iq2xs[j+0] ? -1.f : 1.f);
++        y[j+4] = d * grid2[j] * (signs & kmask_iq2xs[j+4] ? -1.f : 1.f);
++    }
++}
++
++template<typename dst_t>
++static __device__ __forceinline__ void dequantize_iq4_xs(const void * __restrict__ vx, dst_t * __restrict__ yy, int64_t i) {
++    const block_iq4_xs * x = (const block_iq4_xs *)vx;
++
++    const int64_t tid = threadIdx.x;
++    const int64_t il = tid/8; // 0...3
++    const int64_t ib = tid%8; // 0...7
++    dst_t * y = yy + i*QK_K + 32*ib + 4*il;
++    const uint8_t  * q4 = x[i].qs + 16*ib + 4*il;
++    const float d = (float)x[i].d * ((((x[i].scales_l[ib/2] >> 4*(ib%2)) & 0xf) | (((x[i].scales_h >> 2*ib) & 3) << 4)) - 32);
++    for (int j = 0; j < 4; ++j) {
++        y[j+ 0] = d * kvalues_iq4nl[q4[j] & 0xf];
++        y[j+16] = d * kvalues_iq4nl[q4[j] >>  4];
++    }
 +}

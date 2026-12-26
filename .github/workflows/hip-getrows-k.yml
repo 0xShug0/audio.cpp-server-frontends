@@ -1,4 +1,4 @@
-name: HIP K-quant GET_ROWS gfx1151
+name: HIP K-quant and IQ GET_ROWS gfx1151
 on:
   push:
     branches: [hip-test]
