@@ -32,6 +32,10 @@ curl http://127.0.0.1:8080/v1/audio/encode \
   --data-binary @song.wav -o song.mp3
 ```
 
+Without `format`, `/v1/audio/encode` returns MP3. A `format` query naming another
+encoder format, such as `m4a`, requires the [audio_encode](audio_encode.md)
+module; with only `mp3_encode` enabled it returns 400 `invalid_request_error`.
+
 ## Build
 
 ```bash

@@ -47,9 +47,9 @@ endif()
 
 audiocpp_external_frontend_requested(audio_encode AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_ENCODE)
 if (AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_ENCODE)
-    set(AUDIOCPP_AUDIO_ENCODE_FORMATS "m4a"
+    set(AUDIOCPP_AUDIO_ENCODE_FORMATS "ogg_opus;webm_opus;ogg_vorbis;m4a"
         CACHE STRING "Semicolon-separated output audio formats for the server audio_encode frontend")
-    set(AUDIOCPP_AUDIO_ENCODE_KNOWN_FORMATS m4a)
+    set(AUDIOCPP_AUDIO_ENCODE_KNOWN_FORMATS ogg_opus webm_opus ogg_vorbis m4a)
     set(AUDIOCPP_AUDIO_ENCODE_COMPILE_DEFINITIONS "")
     foreach(AUDIOCPP_AUDIO_ENCODE_FORMAT IN LISTS AUDIOCPP_AUDIO_ENCODE_FORMATS)
         list(FIND AUDIOCPP_AUDIO_ENCODE_KNOWN_FORMATS "${AUDIOCPP_AUDIO_ENCODE_FORMAT}"

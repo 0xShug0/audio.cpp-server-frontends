@@ -209,6 +209,14 @@ public:
             return;
         }
         if (http.method == "POST" && http.path == "/v1/audio/encode") {
+            const auto requested = frontends::lower_ascii(frontends::query_parameter(http.query, "format"));
+            if (!requested.empty() && requested != "mp3") {
+                request.response = error_response(
+                    400,
+                    "audio encode format=" + requested + " requires the audio_encode module",
+                    "invalid_request_error");
+                return;
+            }
             try {
                 const auto it = http.headers.find("x-mp3-options");
                 const auto opts = options(engine::io::json::parse(it == http.headers.end() ? "{}" : it->second));

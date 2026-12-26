@@ -34,32 +34,45 @@ bool core_speech_format(std::string_view response_format) {
            response_format == "b64_json";
 }
 
-std::string query_parameter(std::string_view query, std::string_view key) {
-    size_t pos = 0;
-    while (pos < query.size()) {
-        const auto amp = query.find('&', pos);
-        const auto pair = query.substr(pos, amp == std::string_view::npos ? std::string_view::npos : amp - pos);
-        const auto eq = pair.find('=');
-        if (pair.substr(0, eq) == key) {
-            return eq == std::string_view::npos ? std::string() : std::string(pair.substr(eq + 1));
-        }
-        if (amp == std::string_view::npos) break;
-        pos = amp + 1;
-    }
-    return {};
-}
+enum class OutputSampleRate {
+    PreserveInput,
+    Fixed48000,
+    AacSupported,
+};
 
 struct EncodedFormat {
     std::string name;
     std::string content_type;
     std::vector<std::string> args;
+    OutputSampleRate sample_rate;
 };
+
+bool aac_supported_sample_rate(int rate) {
+    constexpr int rates[] = {7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000};
+    for (const int supported : rates) {
+        if (supported == rate) return true;
+    }
+    return false;
+}
 
 const std::vector<EncodedFormat> & audio_encode_formats() {
     static const std::vector<EncodedFormat> formats = [] {
         std::vector<EncodedFormat> rows;
+#if defined(AUDIOCPP_AUDIO_ENCODE_OGG_OPUS)
+        rows.push_back({"ogg_opus", "audio/ogg",
+            {"-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-f", "ogg"}, OutputSampleRate::Fixed48000});
+#endif
+#if defined(AUDIOCPP_AUDIO_ENCODE_WEBM_OPUS)
+        rows.push_back({"webm_opus", "audio/webm",
+            {"-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-f", "webm"}, OutputSampleRate::Fixed48000});
+#endif
+#if defined(AUDIOCPP_AUDIO_ENCODE_OGG_VORBIS)
+        rows.push_back({"ogg_vorbis", "audio/ogg",
+            {"-c:a", "libvorbis", "-q:a", "5", "-f", "ogg"}, OutputSampleRate::PreserveInput});
+#endif
 #if defined(AUDIOCPP_AUDIO_ENCODE_M4A)
-        rows.push_back({"m4a", "audio/mp4", {"-c:a", "aac", "-b:a", "128k", "-f", "ipod"}});
+        rows.push_back({"m4a", "audio/mp4",
+            {"-c:a", "aac", "-b:a", "128k", "-f", "ipod"}, OutputSampleRate::AacSupported});
 #endif
         return rows;
     }();
@@ -108,6 +121,14 @@ std::string encode_with_ffmpeg(
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
         throw std::runtime_error(format.name + " requires nonempty audio");
     }
+    int rate = audio.sample_rate;
+    if (format.sample_rate == OutputSampleRate::Fixed48000) {
+        rate = 48000;
+    } else if (format.sample_rate == OutputSampleRate::AacSupported && !aac_supported_sample_rate(audio.sample_rate)) {
+        throw std::runtime_error(format.name + " (AAC) does not support " + std::to_string(audio.sample_rate) +
+            " Hz input; supported rates are 7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, "
+            "64000, 88200 and 96000 Hz");
+    }
     if (!frontends::ffmpeg_available()) {
         throw std::runtime_error("audio format " + format.name + " requires the ffmpeg executable");
     }
@@ -126,7 +147,7 @@ std::string encode_with_ffmpeg(
             (detail.empty() ? ": ffmpeg exited with status " + std::to_string(result.exit_code)
                             : ": " + detail));
     }
-    if (output_rate) *output_rate = audio.sample_rate;
+    if (output_rate) *output_rate = rate;
     return read_encoded_file(output.path(), format.name);
 }
 
@@ -176,7 +197,7 @@ public:
             return;
         }
         if (http.method == "POST" && http.path == "/v1/audio/encode") {
-            const auto requested = frontends::lower_ascii(query_parameter(http.query, "format"));
+            const auto requested = frontends::lower_ascii(frontends::query_parameter(http.query, "format"));
             const auto format_name = requested.empty() ? std::string("mp3") : requested;
             if (format_name == "mp3") {
                 if (!frontends::encoded_audio_format_registered("mp3")) {

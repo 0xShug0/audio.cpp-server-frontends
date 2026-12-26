@@ -1,13 +1,12 @@
 #pragma once
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
-#include <chrono>
-#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,12 +15,15 @@
 #include <fcntl.h>
 #include <io.h>
 #include <process.h>
+#include <share.h>
 #include <sys/stat.h>
-#else
+#elif !defined(__EMSCRIPTEN__)
 #include <fcntl.h>
+#include <spawn.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char ** environ;
 #endif
 
 namespace minitts::server::frontends {
@@ -58,17 +60,52 @@ inline std::string encoded_audio_formats_json() {
     return json;
 }
 
+inline std::string query_parameter(std::string_view query, std::string_view key) {
+    size_t pos = 0;
+    while (pos < query.size()) {
+        const auto amp = query.find('&', pos);
+        const auto pair = query.substr(pos, amp == std::string_view::npos ? std::string_view::npos : amp - pos);
+        const auto eq = pair.find('=');
+        if (pair.substr(0, eq) == key) {
+            return eq == std::string_view::npos ? std::string() : std::string(pair.substr(eq + 1));
+        }
+        if (amp == std::string_view::npos) break;
+        pos = amp + 1;
+    }
+    return {};
+}
+
 inline std::filesystem::path make_temp_audio_path(const std::string & extension) {
-    static std::atomic<uint64_t> counter{0};
-    const auto stamp = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto prefix = std::filesystem::temp_directory_path() / ("audiocpp_" + extension + "_XXXXXX");
 #if defined(_WIN32)
-    const int pid = _getpid();
+    const auto wide = prefix.wstring();
+    std::vector<wchar_t> buffer(wide.begin(), wide.end());
+    buffer.push_back(L'\0');
+    if (_wmktemp_s(buffer.data(), buffer.size()) != 0) {
+        throw std::runtime_error("failed to create temporary audio file: " + std::string(std::strerror(errno)));
+    }
+    const std::filesystem::path path(buffer.data());
+    int fd = -1;
+    if (_wsopen_s(&fd, path.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _SH_DENYNO,
+                  _S_IREAD | _S_IWRITE) != 0 || fd < 0) {
+        throw std::runtime_error(
+            "failed to create temporary audio file: " + path.string() + ": " + std::strerror(errno));
+    }
+    _close(fd);
+    return path;
+#elif defined(__EMSCRIPTEN__)
+    throw std::runtime_error("temporary files are unavailable in the browser");
 #else
-    const int pid = static_cast<int>(getpid());
+    const auto pattern = prefix.string();
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back('\0');
+    const int fd = mkstemp(buffer.data());
+    if (fd < 0) {
+        throw std::runtime_error("failed to create temporary audio file: " + std::string(std::strerror(errno)));
+    }
+    close(fd);
+    return std::filesystem::path(buffer.data());
 #endif
-    const auto name = "audiocpp_" + std::to_string(pid) + "_" + std::to_string(stamp) + "_" +
-                      std::to_string(counter.fetch_add(1)) + "." + extension;
-    return std::filesystem::temp_directory_path() / name;
 }
 
 class TemporaryAudioFile {
@@ -96,7 +133,7 @@ struct FfmpegResult {
 
 inline FfmpegResult run_ffmpeg(const std::vector<std::string> & args) {
     FfmpegResult result;
-    std::vector<std::string> full_args{"-y", "-hide_banner", "-loglevel", "error"};
+    std::vector<std::string> full_args{"-nostdin", "-y", "-hide_banner", "-loglevel", "error"};
     full_args.insert(full_args.end(), args.begin(), args.end());
 
 #if defined(_WIN32)
@@ -113,8 +150,8 @@ inline FfmpegResult run_ffmpeg(const std::vector<std::string> & args) {
     }
     argv.push_back(nullptr);
 
-    const auto error_path = make_temp_audio_path("log");
-    const int error_fd = _wopen(error_path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    TemporaryAudioFile error_capture("log");
+    const int error_fd = _wopen(error_capture.path().c_str(), _O_WRONLY | _O_TRUNC | _O_BINARY);
     const int saved_stderr = _dup(_fileno(stderr));
     const int saved_stdout = _dup(_fileno(stdout));
     if (error_fd >= 0) {
@@ -144,7 +181,7 @@ inline FfmpegResult run_ffmpeg(const std::vector<std::string> & args) {
     } else {
         result.exit_code = static_cast<int>(rc);
     }
-    if (std::FILE * capture = std::fopen(error_path.string().c_str(), "rb")) {
+    if (std::FILE * capture = std::fopen(error_capture.path().string().c_str(), "rb")) {
         char buffer[4096];
         for (;;) {
             const size_t count = std::fread(buffer, 1, sizeof(buffer), capture);
@@ -155,8 +192,6 @@ inline FfmpegResult run_ffmpeg(const std::vector<std::string> & args) {
         }
         std::fclose(capture);
     }
-    std::error_code ignored;
-    std::filesystem::remove(error_path, ignored);
     return result;
 #elif defined(__EMSCRIPTEN__)
     result.stderr_text = "external processes are unavailable in the browser";
@@ -177,25 +212,34 @@ inline FfmpegResult run_ffmpeg(const std::vector<std::string> & args) {
     }
     argv.push_back(nullptr);
 
-    const pid_t pid = fork();
-    if (pid < 0) {
-        result.stderr_text = "failed to launch ffmpeg: ";
-        result.stderr_text += std::strerror(errno);
+    posix_spawn_file_actions_t actions;
+    const int actions_rc = posix_spawn_file_actions_init(&actions);
+    if (actions_rc != 0) {
+        result.stderr_text = "failed to initialize ffmpeg spawn: ";
+        result.stderr_text += std::strerror(actions_rc);
         close(pipe_fds[0]);
         close(pipe_fds[1]);
         return result;
     }
-    if (pid == 0) {
+    posix_spawn_file_actions_adddup2(&actions, pipe_fds[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipe_fds[0]);
+    posix_spawn_file_actions_addclose(&actions, pipe_fds[1]);
+    const int null_fd = open("/dev/null", O_WRONLY);
+    if (null_fd >= 0 && null_fd != STDOUT_FILENO) {
+        posix_spawn_file_actions_adddup2(&actions, null_fd, STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&actions, null_fd);
+    }
+
+    pid_t pid = 0;
+    const int spawn_rc = posix_spawnp(&pid, "ffmpeg", &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (null_fd >= 0) close(null_fd);
+    if (spawn_rc != 0) {
+        result.stderr_text = "failed to launch ffmpeg: ";
+        result.stderr_text += std::strerror(spawn_rc);
         close(pipe_fds[0]);
-        if (dup2(pipe_fds[1], STDERR_FILENO) < 0) _exit(127);
         close(pipe_fds[1]);
-        const int null_fd = open("/dev/null", O_WRONLY);
-        if (null_fd >= 0) {
-            dup2(null_fd, STDOUT_FILENO);
-            close(null_fd);
-        }
-        execvp("ffmpeg", argv.data());
-        _exit(127);
+        return result;
     }
 
     close(pipe_fds[1]);
