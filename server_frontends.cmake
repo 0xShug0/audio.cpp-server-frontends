@@ -31,9 +31,9 @@ endif()
 
 audiocpp_external_frontend_requested(audio_decode AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_DECODE)
 if (AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_DECODE)
-    set(AUDIOCPP_AUDIO_DECODE_FORMATS "mp4_aac"
+    set(AUDIOCPP_AUDIO_DECODE_FORMATS "ogg_vorbis;mp4_aac"
         CACHE STRING "Semicolon-separated decoded audio input formats for the server audio_decode frontend")
-    set(AUDIOCPP_AUDIO_DECODE_KNOWN_FORMATS mp4_aac)
+    set(AUDIOCPP_AUDIO_DECODE_KNOWN_FORMATS mp4_aac ogg_vorbis)
     set(AUDIOCPP_AUDIO_DECODE_COMPILE_DEFINITIONS "")
     foreach(AUDIOCPP_AUDIO_DECODE_FORMAT IN LISTS AUDIOCPP_AUDIO_DECODE_FORMATS)
         list(FIND AUDIOCPP_AUDIO_DECODE_KNOWN_FORMATS "${AUDIOCPP_AUDIO_DECODE_FORMAT}"

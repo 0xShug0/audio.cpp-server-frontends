@@ -7,16 +7,18 @@ POST /v1/audio/transcriptions
 client_encoded_audio_request -> core_wav_audio_request
 ```
 
-It accepts MP3, FLAC, Ogg/Opus, WebM/Opus and MP4/M4A/MOV (AAC) through JSON
-paths or multipart uploads. The frontend decodes the input to a temporary WAV
-and forwards it to the existing ASR handler. WAV input passes through unchanged.
+It accepts MP3, FLAC, Ogg/Opus, Ogg/Vorbis, WebM/Opus and MP4/M4A/MOV (AAC)
+through JSON paths or multipart uploads. The frontend decodes the input to a
+temporary WAV and forwards it to the existing ASR handler. WAV input passes
+through unchanged.
 
-Use `.ogg`, `.oga` or `.opus` for Ogg/Opus, `.webm` or `.weba` for WebM/Opus,
-and `.mp4`, `.m4a` or `.mov` for MP4/AAC. Extensionless inputs are detected from
-their headers. The decoder uses the first Opus track in WebM and skips video.
-Opus decodes at 48 kHz. MP4/AAC decodes the first AAC audio track at its native
-sample rate and channel count; video-only and invalid files are rejected with
-400 `invalid_request_error`. Vorbis is unsupported.
+Use `.opus` for Ogg/Opus, `.ogg` or `.oga` for Ogg/Opus or Ogg/Vorbis
+(distinguished by content), `.webm` or `.weba` for WebM/Opus, and `.mp4`, `.m4a`
+or `.mov` for MP4/AAC. Extensionless inputs are detected from their headers.
+The decoder uses the first Opus track in WebM and skips video. Opus decodes at
+48 kHz. MP4/AAC decodes the first AAC audio track at its native sample rate and
+channel count; video-only and invalid files are rejected with 400
+`invalid_request_error`.
 
 ## Build
 
@@ -30,11 +32,12 @@ cmake -S . -B build/debug \
 
 `audio_decode` uses miniaudio for MP3 and FLAC, libopusfile for Ogg/Opus,
 and Mozilla nestegg with libopus for WebM/Opus. Those decoder sources are
-vendored. MP4/M4A/MOV input requires the `ffmpeg` executable at runtime (no
-FFmpeg libraries are linked); the server Docker images already include it.
+vendored. Ogg/Vorbis and MP4/M4A/MOV input require the `ffmpeg` executable at
+runtime (no FFmpeg libraries are linked); the server Docker images already
+include it.
 
 Select the decoded input formats with `AUDIOCPP_AUDIO_DECODE_FORMATS`
-(semicolon-separated, default `mp4_aac`):
+(semicolon-separated, default `ogg_vorbis;mp4_aac`):
 
 ```bash
 cmake -S . -B build/debug \
@@ -42,10 +45,11 @@ cmake -S . -B build/debug \
   -DAUDIOCPP_BUILD_SERVER_FRONTENDS=ON \
   -DAUDIOCPP_SERVER_FRONTENDS_DIR=/path/to/audio.cpp-server-frontends \
   '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode' \
-  '-DAUDIOCPP_AUDIO_DECODE_FORMATS=mp4_aac'
+  '-DAUDIOCPP_AUDIO_DECODE_FORMATS=ogg_vorbis;mp4_aac'
 ```
 
-An empty list disables MP4/AAC decoding (MP4/M4A/MOV inputs are not handled);
+Remove `ogg_vorbis` to map `.ogg`/`.oga` to Ogg/Opus as before, or remove
+`mp4_aac` to leave MP4/M4A/MOV inputs unhandled. An empty list disables both;
 a name that is not a known format stops configuration with an error.
 
 ## Open WebUI
