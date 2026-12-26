@@ -1,0 +1,104 @@
+name: HIP K-quant GET_ROWS gfx1151
+on:
+  push:
+    branches: [hip-test]
+    paths: [.github/workflows/hip-getrows-k.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: getrows-k-hip
+  cancel-in-progress: false
+jobs:
+  hip:
+    runs-on: [self-hosted, linux, devlab-dispatch, strix-halo]
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      SOURCE_REF: f25a3a3639767894bf4eaeb87cb228e95bb501de
+      OMP_NUM_THREADS: '8'
+      OPENBLAS_NUM_THREADS: '8'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/tests/getrows-k/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Prepare conda and ROCm
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work="$RUNNER_TEMP/getrows-k-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$work/results"
+          echo "DF_WORK=$work" >> "$GITHUB_ENV"
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/audio-cpp-ci"
+          mkdir -p "$cache/models" "$cache/tools"
+          conda="$cache/tools/miniforge3/bin/conda"
+          if [[ ! -x "$conda" ]]; then
+            curl -fLsS --retry 3 --connect-timeout 30 --max-time 1200 \
+              https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh \
+              -o "$work/miniforge.sh"
+            bash "$work/miniforge.sh" -b -p "$cache/tools/miniforge3"
+          fi
+          pyenv="$cache/envs/qwen3-tts"
+          if [[ ! -x "$pyenv/bin/python" ]]; then
+            "$conda" create -y -p "$pyenv" python=3.12 pip
+          fi
+          "$conda" run --no-capture-output -p "$pyenv" python -m pip install cmake ninja
+          rocm="${ROCM_PATH:-/opt/rocm}"
+          test -x "$rocm/bin/hipcc"
+          arch=$("$rocm/llvm/bin/amdgpu-arch" | sort -u)
+          test "$arch" = gfx1151
+          {
+            echo "CONDA_EXE=$conda"
+            echo "DF_ENV=$pyenv"
+            echo "ROCM_ROOT=$rocm"
+            echo "HIP_ARCH=$arch"
+            echo "LD_LIBRARY_PATH=$rocm/lib:$rocm/lib64:$rocm/llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          } >> "$GITHUB_ENV"
+          { uname -a; "$rocm/bin/hipcc" --version; lscpu; free -h; } > "$work/results/environment.log" 2>&1
+      - name: Build pinned source in Debug without source or GitHub cache
+        run: |
+          set -euo pipefail
+          cd "$DF_WORK"
+          git init source
+          git -C source remote add origin https://github.com/0xShug0/audio.cpp.git
+          timeout 600 git -C source -c http.version=HTTP/1.1 fetch --no-tags --depth=1 --filter=blob:none origin "$SOURCE_REF"
+          git -C source sparse-checkout set --no-cone '/*' '!/assets/' '!/docs/' '!/webui/native/src/'
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
+          git -C source rev-parse HEAD > results/source.txt
+          git -C source apply "$GITHUB_WORKSPACE/.github/tests/getrows-k/hip.patch"
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake -S source -B source/build/debug -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=17 \
+            -DCMAKE_C_COMPILER="$ROCM_ROOT/llvm/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+            -DCMAKE_HIP_COMPILER="$ROCM_ROOT/llvm/bin/clang++" \
+            -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DGPU_TARGETS="$HIP_ARCH" \
+            -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=OFF \
+            -DENGINE_ENABLE_HIP=ON -DENGINE_ENABLE_CUDA=OFF \
+            -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_VULKAN=OFF \
+            -DENGINE_ENABLE_NATIVE_CPU=OFF -DGGML_NATIVE=OFF \
+            -DENGINE_ENABLE_OPENMP=ON -DGGML_OPENMP=ON -DGGML_HIP_GRAPHS=ON \
+            -DAUDIOCPP_MODEL_SET=custom '-DAUDIOCPP_MODELS=qwen3_tts' \
+            -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXTENDED_TESTS=ON -DENGINE_BUILD_MODEL_TESTS=OFF -DENGINE_HIP_STRIX_HALO_OPTIMIZATIONS=OFF -DENGINE_ENABLE_CUDA_GRAPHS=OFF \
+            -DAUDIOCPP_BUILD_C_API=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF \
+            -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF \
+            2>&1 | tee results/configure.log
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" cmake --build source/build/debug --target test-backend-ops --parallel 16 2>&1 | tee results/build.log
+      - name: Collect GET_ROWS log
+        run: |
+          cd "$DF_WORK"
+          ulimit -c 0
+          "$CONDA_EXE" run --no-capture-output -p "$DF_ENV" source/build/debug/bin/test-backend-ops test -o GET_ROWS -b ROCm0 --log > results/getrows.log 2>&1
+      - name: Upload raw logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: getrows-k-hip-${{ github.run_id }}
+          path: ${{ env.DF_WORK }}/results/
+          retention-days: 7
