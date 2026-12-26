@@ -1,0 +1,38 @@
+name: Windows HIP GET_ROWS build and kernel artifacts
+on:
+  push:
+    branches: [hip-test]
+    paths:
+      - .github/workflows/hip-getrows-windows.yml
+      - .github/tests/getrows-windows.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/tests
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: 46879e8911177729158c7b16d0940e66f5765464
+          fetch-depth: 2
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build baseline and PR HIP backend and collect GET_ROWS logs
+        run: python .github/tests/getrows-windows.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: getrows-windows-results
+          path: results/
+          retention-days: 7
