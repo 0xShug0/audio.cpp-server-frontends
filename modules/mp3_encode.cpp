@@ -1,6 +1,7 @@
 #include "frontend.h"
 
 #include "common.h"
+#include "encoded_audio_common.h"
 #include "../common/base64.h"
 #include <algorithm>
 #include <iterator>
@@ -204,7 +205,7 @@ public:
         (void) context;
         const auto & http = request.request;
         if (http.method == "GET" && http.path == "/v1/audio/formats") {
-            request.response = json_response(R"({"formats":["wav","mp3"]})");
+            request.response = json_response(frontends::encoded_audio_formats_json());
             return;
         }
         if (http.method == "POST" && http.path == "/v1/audio/encode") {
@@ -305,6 +306,7 @@ std::unique_ptr<ServerFrontendModule> make_mp3_encode_module() {
 } // namespace
 
 void register_mp3_encode_module(ServerFrontendRegistry & registry) {
+    frontends::register_encoded_audio_format("mp3");
     registry.add(make_mp3_encode_module);
 }
 

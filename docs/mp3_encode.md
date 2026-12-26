@@ -1,7 +1,9 @@
 # mp3_encode
 
 This optional frontend encodes completed mono or stereo WAV audio with LAME.
-GET `/v1/audio/formats` returns `{"formats":["wav","mp3"]}` when installed.
+GET `/v1/audio/formats` returns `{"formats":["wav","mp3"]}` when installed, or
+the union of every encoder module's formats when other encoders such as
+[audio_encode](audio_encode.md) are also enabled.
 
 ## Output options
 

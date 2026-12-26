@@ -18,7 +18,7 @@ cmake -S . -B build/debug \
   -DCMAKE_BUILD_TYPE=Debug \
   -DAUDIOCPP_BUILD_SERVER_FRONTENDS=ON \
   -DAUDIOCPP_SERVER_FRONTENDS_DIR=/path/to/audio.cpp-server-frontends \
-  '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;mp3_encode'
+  '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;audio_encode;mp3_encode'
 ```
 
 `AUDIOCPP_SERVER_FRONTENDS_DIR` points at this package. It may be a sibling
@@ -120,6 +120,7 @@ than a slim image so recordings can be transcoded before upload. See
 |---|---|---|---|
 | `bearer_auth` | pre-processing module | Require a bearer token and optionally restrict routes, before the core handler | [bearer_auth.md](docs/bearer_auth.md) |
 | `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus and WebM/Opus ASR input and rewrite it to core WAV input | [audio_decode.md](docs/audio_decode.md) |
+| `audio_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as M4A (AAC) using `ffmpeg`; list before `mp3_encode` | [audio_encode.md](docs/audio_encode.md) |
 | `mp3_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as MP3 | [mp3_encode.md](docs/mp3_encode.md) |
 | `https` | listener capability | Serve the same in-process server over HTTPS | [https.md](docs/https.md) |
 | `websocket` | listener capability | Serve HTTP plus a WebSocket bridge to the same in-process handler | [websocket.md](docs/websocket.md) |
