@@ -1,0 +1,55 @@
+name: Windows CPU and HIP convolution A/B
+on:
+  push:
+    branches: [hip-test]
+    paths:
+      - .github/workflows/hip-conv1934-windows.yml
+      - .github/tests/conv1934-windows.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/tests
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: 4fc818162b218822c4e98063ab4bc8fde5359ce6
+          fetch-depth: 2
+          path: source
+          persist-credentials: false
+      - name: Use installed runner Conda
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results, inputs | Out-Null
+          $candidates = @("$env:USERPROFILE\miniconda3\Scripts\conda.exe", 'C:\Miniforge3\Scripts\conda.exe')
+          $condaExe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (!$condaExe) { throw 'Runner has no installed Conda executable' }
+          & $condaExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Conda is unusable' }
+          $base = Split-Path (Split-Path $condaExe)
+          "$base\Scripts" | Add-Content $env:GITHUB_PATH
+          "$base\condabin" | Add-Content $env:GITHUB_PATH
+          $envs = (& $condaExe env list --json | ConvertFrom-Json).envs
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate Conda environments' }
+          if (!($envs | Where-Object { (Split-Path $_ -Leaf) -eq 'qwen3-tts' })) {
+            & $condaExe create -y -n qwen3-tts python=3.12
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot create qwen3-tts environment' }
+          }
+          & $condaExe run --no-capture-output -n qwen3-tts python --version
+          if ($LASTEXITCODE -ne 0) { throw 'qwen3-tts environment is unusable' }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Collect CPU and HIP WAVs and logs
+        run: conda run --no-capture-output -n qwen3-tts python .github/tests/conv1934-windows.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conv1934-windows-results
+          path: results/
+          retention-days: 7
