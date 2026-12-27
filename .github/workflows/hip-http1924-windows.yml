@@ -1,0 +1,38 @@
+name: Windows HTTP stream timeout PR 1924
+on:
+  push:
+    branches: [hip-test]
+    paths:
+      - .github/workflows/hip-http1924-windows.yml
+      - .github/tests/http1924-windows.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: [self-hosted, windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/tests
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: 79664ffdc43d0e3a40c5725722531b4e10a56daf
+          fetch-depth: 2
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Collect default listener Winsock logs
+        run: python .github/tests/http1924-windows.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: http1924-windows-results
+          path: results/
+          retention-days: 7
