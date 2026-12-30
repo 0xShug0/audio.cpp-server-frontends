@@ -12,7 +12,10 @@ The frontend decodes the input to a temporary WAV and forwards it to the
 existing ASR handler. WAV input passes through unchanged.
 
 Use `.ogg`, `.oga` or `.opus` for Ogg/Opus and `.webm` or `.weba` for WebM/Opus.
-Extensionless inputs are detected from their headers. The decoder uses the first
+For multipart uploads, recognized MP3, FLAC, Ogg/Opus and WebM headers take
+precedence over the filename. For example, a WebM recording named `recording.wav`
+is decoded as WebM. Server-local paths use header detection only when extensionless.
+The decoder uses the first
 Opus track in WebM and skips video. Opus decodes at 48 kHz. Vorbis is unsupported.
 
 ## Build
