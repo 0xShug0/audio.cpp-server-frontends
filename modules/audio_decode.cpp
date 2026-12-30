@@ -417,15 +417,9 @@ std::optional<std::filesystem::path> convert_path_if_encoded_audio(
 }
 
 EncodedAudioFormat upload_format(const MultipartPart & part) {
-    const auto ext = lower_extension(part.filename);
-    if (ext == ".wav") {
-        return EncodedAudioFormat::Unknown;
-    }
-    const auto format = format_from_extension(ext);
-    if (format != EncodedAudioFormat::Unknown) {
-        return format;
-    }
-    return ext.empty() ? sniff_format(part.data) : EncodedAudioFormat::Unknown;
+    // Browser clients may label WebM recordings as recording.wav.
+    const auto format = sniff_format(part.data);
+    return format == EncodedAudioFormat::Unknown ? format_from_extension(lower_extension(part.filename)) : format;
 }
 
 bool rewrite_json_transcription(ServerFrontendContext & context, ServerFrontendRequest & request) {
