@@ -7,7 +7,7 @@ FROM ${BASE_CUDA_DEV_CONTAINER} AS build
 ARG GCC_VERSION=14
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc-${GCC_VERSION} g++-${GCC_VERSION} cmake ninja-build git ca-certificates libmp3lame-dev \
+    gcc-${GCC_VERSION} g++-${GCC_VERSION} binutils cmake ninja-build git ca-certificates libmp3lame-dev \
     && rm -rf /var/lib/apt/lists/*
 ENV CC=gcc-${GCC_VERSION} CXX=g++-${GCC_VERSION} CUDAHOSTCXX=g++-${GCC_VERSION}
 
@@ -39,7 +39,8 @@ RUN cmake -S . -B build/debug -G Ninja \
 
 RUN mkdir -p /out && \
     cp build/debug/bin/audiocpp_server build/debug/bin/audiocpp_cli /out/ && \
-    find build/debug -name '*.so*' -exec cp -P {} /out/ \;
+    find build/debug -name '*.so*' -exec cp -P {} /out/ \; && \
+    find /out -type f -exec strip --strip-debug {} +
 
 FROM ${BASE_CUDA_RUN_CONTAINER}
 

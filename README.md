@@ -31,7 +31,8 @@ compiled and linked into `audiocpp_server`.
 
 The **Docker (all frontends)** workflow builds CPU, Vulkan, CUDA 12.9.2, and CUDA 13.0.2 images
 for Linux amd64 and arm64. Use CUDA 13 for DGX Spark. The `audio_decode`, `mp3_encode`, `https`, and `websocket` modules below are compiled in. Images
-use a Debug build and include all model families; no model weights are included.
+use optimized Debug builds with assertions enabled. Packaging strips debug symbols
+from the server, CLI and shared libraries. All model families are included without model weights.
 Plain HTTP remains the default; HTTPS and WebSocket listeners require explicit
 runtime selection.
 
