@@ -1,0 +1,30 @@
+[
+  {
+    "id": "warm",
+    "audio": "assets/resources/a.wav",
+    "options": {
+      "return_timestamps": true
+    }
+  },
+  {
+    "id": "speech",
+    "audio": "assets/resources/b.wav",
+    "options": {
+      "return_timestamps": true
+    }
+  },
+  {
+    "id": "multi",
+    "audio": "assets/resources/four_speaker_short.wav",
+    "options": {
+      "return_timestamps": true
+    }
+  },
+  {
+    "id": "long",
+    "audio": "assets/resources/vibevoice_two_speaker_longform.wav",
+    "options": {
+      "return_timestamps": true
+    }
+  }
+]

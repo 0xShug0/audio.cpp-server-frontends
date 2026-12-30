@@ -1,0 +1,100 @@
+diff --git a/include/engine/framework/runtime/registry.h b/include/engine/framework/runtime/registry.h
+index e6eff8841..1558ddb30 100644
+--- a/include/engine/framework/runtime/registry.h
++++ b/include/engine/framework/runtime/registry.h
+@@ -59,6 +59,8 @@ ModelRegistry make_default_registry(const std::optional<std::filesystem::path> &
+  * VAD chunking. Only loaders that advertise offline VAD are considered; for a weight
+  * file, the loader that uses exactly that file wins over a package in the same folder.
+  * A path no VAD loader claims is loaded as Silero VAD, as before this helper existed.
++ * Silero VAD sessions of the returned model always run on one CPU thread, whatever backend
++ * the host asks for: that is faster than a GPU or more threads for its small graphs.
+  */
+ std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request);
+ 
+diff --git a/src/framework/runtime/registry.cpp b/src/framework/runtime/registry.cpp
+index dc0ab274f..063f542cd 100644
+--- a/src/framework/runtime/registry.cpp
++++ b/src/framework/runtime/registry.cpp
+@@ -365,9 +365,26 @@ bool claims_exact_file(const IVoiceModelLoader & loader, const ModelLoadRequest
+     }
+ }
+ 
+-}  // namespace
++// Silero computes one small graph for every 32 ms of audio. A GPU spends most of that time on submitting work and
++// copying the state back, and more CPU threads cost more than they save.
++class HostedSileroModel final : public ILoadedVoiceModel {
++public:
++    explicit HostedSileroModel(std::unique_ptr<ILoadedVoiceModel> model) : model_(std::move(model)) {}
++
++    const ModelMetadata & metadata() const noexcept override { return model_->metadata(); }
++    const CapabilitySet & capabilities() const noexcept override { return model_->capabilities(); }
++    std::unique_ptr<IVoiceTaskSession> create_task_session(
++        const TaskSpec & task, const SessionOptions & options) const override {
++        auto cpu_options = options;
++        cpu_options.backend = {engine::core::BackendType::Cpu, 0, 1};
++        return model_->create_task_session(task, cpu_options);
++    }
+ 
+-std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request) {
++private:
++    std::unique_ptr<ILoadedVoiceModel> model_;
++};
++
++std::unique_ptr<ILoadedVoiceModel> load_any_vad_model(const ModelLoadRequest & request) {
+     engine::assets::ScopedGgufMapping mapping(gguf_mapping_option(request));
+     engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
+     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
+@@ -451,4 +468,14 @@ std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & reque
+         " (built VAD families: " + built + "; loading it as Silero VAD failed: " + silero_error + ")");
+ }
+ 
++}  // namespace
++
++std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request) {
++    auto model = load_any_vad_model(request);
++    if (model->metadata().family == "silero_vad") {
++        return std::make_unique<HostedSileroModel>(std::move(model));
++    }
++    return model;
++}
++
+ }  // namespace engine::runtime
+diff --git a/tests/unittests/test_vad_loader.cpp b/tests/unittests/test_vad_loader.cpp
+index 964d8a555..58d8ed0a6 100644
+--- a/tests/unittests/test_vad_loader.cpp
++++ b/tests/unittests/test_vad_loader.cpp
+@@ -82,6 +82,26 @@ void test_bundled_models() {
+     require(family_of(repo_path("assets/framework/models/silero_vad"), "silero_vad") == "silero_vad", "hint");
+ }
+ 
++void test_silero_runs_on_cpu_for_a_host() {
++    // No machine has this device: a session that used the host's backend could not be created.
++    rt::SessionOptions host;
++    host.backend = {engine::core::BackendType::Vulkan, 9999, 8};
++    rt::ModelLoadRequest request;
++    request.model_path = kSilero;
++    const auto hosted = rt::load_vad_model(request);
++    for (const auto mode : {rt::RunMode::Offline, rt::RunMode::Streaming}) {
++        const auto session = hosted->create_task_session({rt::VoiceTaskKind::Vad, mode}, host);
++        require(session != nullptr && session->family() == "silero_vad", "Silero session for a GPU host");
++    }
++
++    // Loaded as a model of its own, it runs where the user asks.
++    const auto direct = rt::make_default_registry().load(request);
++    const auto error = error_of([&] {
++        (void)direct->create_task_session({rt::VoiceTaskKind::Vad, rt::RunMode::Offline}, host);
++    });
++    require(!error.empty(), "a direct Silero session ignored the requested backend");
++}
++
+ void test_renamed_silero_file() {
+     // The Silero-only loader accepted Silero weights under any file name.
+     TempDir dir("audiocpp_vad_loader_renamed");
+@@ -155,6 +175,7 @@ void test_standalone_embedded_vad() {
+ int main() {
+     const std::vector<std::pair<const char *, void (*)()>> tests = {
+         {"bundled_models", test_bundled_models},
++        {"silero_runs_on_cpu_for_a_host", test_silero_runs_on_cpu_for_a_host},
+         {"renamed_silero_file", test_renamed_silero_file},
+         {"sibling_package_does_not_claim_file", test_sibling_package_does_not_claim_file},
+         {"rejections", test_rejections},
