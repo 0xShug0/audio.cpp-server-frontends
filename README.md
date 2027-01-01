@@ -128,6 +128,23 @@ than a slim image so recordings can be transcoded before upload. See
 
 For adding a new module, see [adding_modules.md](docs/adding_modules.md).
 
+## Tests
+
+`tests/test_audio_formats.py` starts a built server with a dummy model path and
+checks the audio frontends using only the Python standard library and no model
+weights:
+
+```bash
+python3 tests/test_audio_formats.py \
+  --server /path/to/build/bin/audiocpp_server
+```
+
+It expects the default module and format lists. When present, `ffmpeg` and
+`ffprobe` also run the fallback scenarios, which start extra servers with
+`ffprobe` or `ffmpeg` removed from `PATH`. For a build with different encode
+formats, pass their full list with `--expect-formats`, for example
+`--expect-formats wav,mp3`.
+
 ## Pipeline
 
 For each HTTP request, the server runs:
