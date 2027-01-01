@@ -338,7 +338,8 @@ engine::audio::WavData decode_webm_opus(std::string_view label, std::string_view
             const int frames = opus_multistream_decode_float(decoder.get(), bytes, static_cast<opus_int32>(size),
                                                              buffer.data(), 5760, 0);
             if (frames < 0) throw InvalidRequestError("Failed to decode WebM Opus frame: " + std::string(label));
-            const int drop = std::min(skip, frames);
+            // Parentheses keep windows.h's min() macro from expanding std::min.
+            const int drop = (std::min)(skip, frames);
             skip -= drop;
             audio.samples.insert(audio.samples.end(), buffer.begin() + drop * channels, buffer.begin() + frames * channels);
         }
@@ -534,21 +535,19 @@ std::optional<std::filesystem::path> convert_path_if_encoded_audio(
 }
 
 EncodedAudioFormat upload_format(const MultipartPart & part) {
-    const auto ext = lower_extension(part.filename);
-    if (ext == ".wav") {
-        return EncodedAudioFormat::Unknown;
-    }
-    const auto format = format_from_extension(ext);
+    // Browser clients may label WebM recordings as recording.wav.
+    const auto format = sniff_format(part.data);
     if (format != EncodedAudioFormat::Unknown) {
         return format;
     }
 #if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+    // Keep the Ogg/Opus rejection for unreadable .ogg/.oga uploads.
+    const auto ext = lower_extension(part.filename);
     if (ext == ".ogg" || ext == ".oga") {
-        const auto sniffed = sniff_format(part.data);
-        return sniffed == EncodedAudioFormat::Unknown ? EncodedAudioFormat::OggOpus : sniffed;
+        return EncodedAudioFormat::OggOpus;
     }
 #endif
-    return ext.empty() ? sniff_format(part.data) : EncodedAudioFormat::Unknown;
+    return format_from_extension(lower_extension(part.filename));
 }
 
 bool rewrite_json_transcription(ServerFrontendContext & context, ServerFrontendRequest & request) {

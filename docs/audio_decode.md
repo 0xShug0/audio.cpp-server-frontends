@@ -14,7 +14,10 @@ through unchanged.
 
 Use `.opus` for Ogg/Opus, `.ogg` or `.oga` for Ogg/Opus or Ogg/Vorbis
 (distinguished by content), `.webm` or `.weba` for WebM/Opus, and `.mp4`, `.m4a`
-or `.mov` for MP4/AAC. Extensionless inputs are detected from their headers.
+or `.mov` for MP4/AAC. For multipart uploads, recognized MP3, FLAC, Ogg, WebM
+and MP4 headers take precedence over the filename. For example, a WebM recording
+named `recording.wav` is decoded as WebM. Server-local paths use header detection
+only when extensionless.
 The decoder uses the first Opus track in WebM and skips video. Opus decodes at
 48 kHz. MP4/AAC decodes the first AAC audio track at its native sample rate and
 channel count; video-only and invalid files are rejected with 400

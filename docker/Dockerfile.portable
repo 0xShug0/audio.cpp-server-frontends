@@ -14,7 +14,7 @@ RUN case "$BACKEND" in \
         *) echo "Unsupported backend: $BACKEND" >&2; exit 1 ;; \
     esac && \
     apt-get update && apt-get install -y --no-install-recommends \
-        gcc-${GCC_VERSION} g++-${GCC_VERSION} cmake ninja-build git ca-certificates libmp3lame-dev \
+        gcc-${GCC_VERSION} g++-${GCC_VERSION} binutils cmake ninja-build git ca-certificates libmp3lame-dev \
         $vulkan_packages && \
     rm -rf /var/lib/apt/lists/*
 ENV CC=gcc-${GCC_VERSION} CXX=g++-${GCC_VERSION}
@@ -48,7 +48,8 @@ RUN vulkan=OFF && if [ "$BACKEND" = vulkan ]; then vulkan=ON; fi && \
 
 RUN mkdir -p /out && \
     cp build/debug/bin/audiocpp_server build/debug/bin/audiocpp_cli /out/ && \
-    find build/debug -name '*.so*' -exec cp -P {} /out/ \;
+    find build/debug -name '*.so*' -exec cp -P {} /out/ \; && \
+    find /out -type f -exec strip --strip-debug {} +
 
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
 
