@@ -19,6 +19,11 @@ Task responses retain JSON and replace the Base64 WAV in `audio` and each
   highest quality and V9 produces smaller files. The API defaults to V4.
 - Omit the format to preserve the normal response. Live streaming stays unchanged.
 
+Requesting another known encoder format, such as `m4a`, that no module enables
+returns 400 `invalid_request_error` naming the format on `/v1/audio/speech` and
+`/v1/tasks/run`. When [audio_encode](audio_encode.md) enables that format,
+requests pass through to it.
+
 ## Export an existing WAV
 
 Studio keeps WAV for playback and history. For MP3 downloads and auto-save

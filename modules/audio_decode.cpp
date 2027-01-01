@@ -22,6 +22,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -366,11 +367,58 @@ std::string trim_error_text(std::string text) {
     return text.substr(first, last - first + 1);
 }
 
+std::optional<int> first_matching_audio_stream_index(
+    const std::filesystem::path & path,
+    std::string_view expected_codec) {
+    const auto result = frontends::run_tool(
+        "ffprobe",
+        {"-v", "error",
+         "-select_streams", "a",
+         "-show_entries", "stream=index,codec_name",
+         "-of", "csv=p=0",
+         path.string()},
+        frontends::ToolStream::Stdout);
+    if (result.exit_code != 0) {
+        return std::nullopt;
+    }
+    std::istringstream lines(result.output_text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const auto comma = line.find(',');
+        if (comma == std::string::npos) {
+            continue;
+        }
+        const auto left = line.substr(0, comma);
+        const auto right = line.substr(comma + 1);
+        std::string index_text;
+        if (right == expected_codec) {
+            index_text = left;
+        } else if (left == expected_codec) {
+            index_text = right;
+        } else {
+            continue;
+        }
+        try {
+            size_t consumed = 0;
+            const int index = std::stoi(index_text, &consumed);
+            if (consumed == index_text.size() && index >= 0) {
+                return index;
+            }
+        } catch (const std::exception &) {
+        }
+    }
+    return std::nullopt;
+}
+
 engine::audio::WavData decode_with_ffmpeg(
     std::string_view label,
     std::string_view data,
     std::string_view format_name,
-    const std::string & extension) {
+    const std::string & extension,
+    std::string_view codec_name) {
     using engine::runtime::InvalidRequestError;
     const auto name = std::string(format_name);
     const auto invalid = [&label, &name](const std::string & detail) {
@@ -397,15 +445,19 @@ engine::audio::WavData decode_with_ffmpeg(
         }
     }
 
+    std::string audio_stream = "0:a:0";
+    if (const auto index = first_matching_audio_stream_index(input.path(), codec_name)) {
+        audio_stream = "0:" + std::to_string(*index);
+    }
     const auto result = frontends::run_ffmpeg({
         "-i", input.path().string(),
-        "-map", "0:a:0",
+        "-map", audio_stream,
         "-c:a", "pcm_s16le",
         "-f", "wav",
         output.path().string(),
     });
     if (result.exit_code != 0) {
-        throw invalid(trim_error_text(result.stderr_text));
+        throw invalid(trim_error_text(result.output_text));
     }
     try {
         return engine::audio::read_wav_f32(output.path());
@@ -420,10 +472,14 @@ engine::audio::WavData decode_encoded_audio(
     std::string_view data,
     EncodedAudioFormat format) {
 #if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
-    if (format == EncodedAudioFormat::Mp4Aac) return decode_with_ffmpeg(label, data, "MP4/AAC", "m4a");
+    if (format == EncodedAudioFormat::Mp4Aac) {
+        return decode_with_ffmpeg(label, data, "MP4/AAC", "m4a", "aac");
+    }
 #endif
 #if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
-    if (format == EncodedAudioFormat::OggVorbis) return decode_with_ffmpeg(label, data, "Ogg/Vorbis", "ogg");
+    if (format == EncodedAudioFormat::OggVorbis) {
+        return decode_with_ffmpeg(label, data, "Ogg/Vorbis", "ogg", "vorbis");
+    }
 #endif
     if (format == EncodedAudioFormat::WebmOpus) return decode_webm_opus(label, data);
     if (format == EncodedAudioFormat::OggOpus) {

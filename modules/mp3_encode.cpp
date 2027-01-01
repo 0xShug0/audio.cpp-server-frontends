@@ -213,7 +213,9 @@ public:
             if (!requested.empty() && requested != "mp3") {
                 request.response = error_response(
                     400,
-                    "audio encode format=" + requested + " requires the audio_encode module",
+                    frontends::known_encoded_audio_format(requested)
+                        ? "audio format " + requested + " is not enabled in this build"
+                        : "audio encode format=" + requested + " requires the audio_encode module",
                     "invalid_request_error");
                 return;
             }
@@ -243,10 +245,23 @@ public:
         auto fields = body.as_object();
         const auto requested_format =
             frontends::lower_ascii(engine::io::json::optional_string(body, "response_format", "wav"));
-        if (core_speech_format(requested_format) || (task && requested_format != "mp3")) {
+        if (core_speech_format(requested_format)) {
             return;
         }
         if (requested_format != "mp3") {
+            if (frontends::known_encoded_audio_format(requested_format)) {
+                if (!frontends::encoded_audio_format_registered(requested_format)) {
+                    request.response = error_response(
+                        400,
+                        "audio format " + requested_format + " is not enabled in this build",
+                        "invalid_request_error");
+                    return;
+                }
+                return;
+            }
+            if (task) {
+                return;
+            }
             request.response = error_response(
                 400,
                 "server frontend supports speech response_format=mp3; unsupported response_format=" +

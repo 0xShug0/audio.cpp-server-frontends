@@ -16,6 +16,9 @@ are enabled the response lists every encoder format, for example
 
 Each format is compiled in only when it is enabled at build time. Remove a
 format from `AUDIOCPP_AUDIO_ENCODE_FORMATS` to leave it out of the build.
+Explicitly requesting a known format that is not enabled in the build returns
+400 `invalid_request_error` naming the format on `/v1/audio/encode`,
+`/v1/audio/speech` and `/v1/tasks/run`.
 
 Sample rates:
 
@@ -96,8 +99,9 @@ sudo apt install ffmpeg
 
 The installed `ffmpeg` must include the `libopus` and `libvorbis` encoders, the
 native AAC encoder, and the Ogg, WebM and MP4/IPod muxers. If `ffmpeg` is
-missing at startup, the module still loads but advertises no formats, and encode
-requests return 400 `invalid_request_error`.
+missing at startup, the module still loads but advertises no formats, and
+requests for its formats return 400 `invalid_request_error` naming the missing
+`ffmpeg` executable.
 
 ## Request
 

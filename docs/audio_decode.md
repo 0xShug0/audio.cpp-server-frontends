@@ -19,9 +19,11 @@ and MP4 headers take precedence over the filename. For example, a WebM recording
 named `recording.wav` is decoded as WebM. Server-local paths use header detection
 only when extensionless.
 The decoder uses the first Opus track in WebM and skips video. Opus decodes at
-48 kHz. MP4/AAC decodes the first AAC audio track at its native sample rate and
-channel count; video-only and invalid files are rejected with 400
-`invalid_request_error`.
+48 kHz. For MP4/M4A/MOV the decoder selects the first AAC audio track and for
+Ogg/Vorbis the first Vorbis audio track, each at its native sample rate and
+channel count. Track selection uses `ffprobe`; when it is unavailable or finds
+no match, the decoder falls back to the first audio track. Video-only and
+invalid files are rejected with 400 `invalid_request_error`.
 
 ## Build
 
@@ -36,8 +38,9 @@ cmake -S . -B build/debug \
 `audio_decode` uses miniaudio for MP3 and FLAC, libopusfile for Ogg/Opus,
 and Mozilla nestegg with libopus for WebM/Opus. Those decoder sources are
 vendored. Ogg/Vorbis and MP4/M4A/MOV input require the `ffmpeg` executable at
-runtime (no FFmpeg libraries are linked); the server Docker images already
-include it.
+runtime (no FFmpeg libraries are linked); `ffprobe` selects the matching audio
+track when available and is not required. The server Docker images already
+include both.
 
 Select the decoded input formats with `AUDIOCPP_AUDIO_DECODE_FORMATS`
 (semicolon-separated, default `ogg_vorbis;mp4_aac`):

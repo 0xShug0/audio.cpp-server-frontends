@@ -142,7 +142,7 @@ std::string encode_with_ffmpeg(
     args.push_back(output.path().string());
     const auto result = frontends::run_ffmpeg(args);
     if (result.exit_code != 0) {
-        const auto detail = trim_error_text(result.stderr_text);
+        const auto detail = trim_error_text(result.output_text);
         throw std::runtime_error("failed to encode " + format.name + " audio" +
             (detail.empty() ? ": ffmpeg exited with status " + std::to_string(result.exit_code)
                             : ": " + detail));
@@ -203,7 +203,7 @@ public:
                 if (!frontends::encoded_audio_format_registered("mp3")) {
                     request.response = error_response(
                         400,
-                        "audio encode format=mp3 requires the mp3_encode module",
+                        "audio format mp3 is not enabled in this build",
                         "invalid_request_error");
                 }
                 return;
@@ -212,7 +212,9 @@ public:
             if (format == nullptr) {
                 request.response = error_response(
                     400,
-                    "unsupported audio encode format=" + format_name,
+                    frontends::known_encoded_audio_format(format_name)
+                        ? "audio format " + format_name + " is not enabled in this build"
+                        : "unsupported audio encode format=" + format_name,
                     "invalid_request_error");
                 return;
             }
@@ -245,6 +247,13 @@ public:
         }
         const auto * format = find_audio_encode_format(requested_format);
         if (format == nullptr) {
+            if (frontends::known_encoded_audio_format(requested_format) &&
+                !frontends::encoded_audio_format_registered(requested_format)) {
+                request.response = error_response(
+                    400,
+                    "audio format " + requested_format + " is not enabled in this build",
+                    "invalid_request_error");
+            }
             return;
         }
         if (!frontends::ffmpeg_available()) {
