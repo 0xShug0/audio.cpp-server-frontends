@@ -1,6 +1,7 @@
 #include "frontend.h"
 
 #include "common.h"
+#include "encoded_audio_common.h"
 #include "../common/base64.h"
 #include <algorithm>
 #include <iterator>
@@ -204,10 +205,20 @@ public:
         (void) context;
         const auto & http = request.request;
         if (http.method == "GET" && http.path == "/v1/audio/formats") {
-            request.response = json_response(R"({"formats":["wav","mp3"]})");
+            request.response = json_response(frontends::encoded_audio_formats_json());
             return;
         }
         if (http.method == "POST" && http.path == "/v1/audio/encode") {
+            const auto requested = frontends::lower_ascii(frontends::query_parameter(http.query, "format"));
+            if (!requested.empty() && requested != "mp3") {
+                request.response = error_response(
+                    400,
+                    frontends::known_encoded_audio_format(requested)
+                        ? "audio format " + requested + " is not enabled in this build"
+                        : "audio encode format=" + requested + " requires the audio_encode module",
+                    "invalid_request_error");
+                return;
+            }
             try {
                 const auto it = http.headers.find("x-mp3-options");
                 const auto opts = options(engine::io::json::parse(it == http.headers.end() ? "{}" : it->second));
@@ -234,10 +245,23 @@ public:
         auto fields = body.as_object();
         const auto requested_format =
             frontends::lower_ascii(engine::io::json::optional_string(body, "response_format", "wav"));
-        if (core_speech_format(requested_format) || (task && requested_format != "mp3")) {
+        if (core_speech_format(requested_format)) {
             return;
         }
         if (requested_format != "mp3") {
+            if (frontends::known_encoded_audio_format(requested_format)) {
+                if (!frontends::encoded_audio_format_registered(requested_format)) {
+                    request.response = error_response(
+                        400,
+                        "audio format " + requested_format + " is not enabled in this build",
+                        "invalid_request_error");
+                    return;
+                }
+                return;
+            }
+            if (task) {
+                return;
+            }
             request.response = error_response(
                 400,
                 "server frontend supports speech response_format=mp3; unsupported response_format=" +
@@ -305,6 +329,7 @@ std::unique_ptr<ServerFrontendModule> make_mp3_encode_module() {
 } // namespace
 
 void register_mp3_encode_module(ServerFrontendRegistry & registry) {
+    frontends::register_encoded_audio_format("mp3");
     registry.add(make_mp3_encode_module);
 }
 

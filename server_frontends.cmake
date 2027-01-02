@@ -31,6 +31,22 @@ endif()
 
 audiocpp_external_frontend_requested(audio_decode AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_DECODE)
 if (AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_DECODE)
+    set(AUDIOCPP_AUDIO_DECODE_FORMATS "ogg_vorbis;mp4_aac"
+        CACHE STRING "Semicolon-separated decoded audio input formats for the server audio_decode frontend")
+    set(AUDIOCPP_AUDIO_DECODE_KNOWN_FORMATS mp4_aac ogg_vorbis)
+    set(AUDIOCPP_AUDIO_DECODE_COMPILE_DEFINITIONS "")
+    foreach(AUDIOCPP_AUDIO_DECODE_FORMAT IN LISTS AUDIOCPP_AUDIO_DECODE_FORMATS)
+        list(FIND AUDIOCPP_AUDIO_DECODE_KNOWN_FORMATS "${AUDIOCPP_AUDIO_DECODE_FORMAT}"
+            AUDIOCPP_AUDIO_DECODE_FORMAT_INDEX)
+        if (AUDIOCPP_AUDIO_DECODE_FORMAT_INDEX EQUAL -1)
+            message(FATAL_ERROR
+                "Unknown AUDIOCPP_AUDIO_DECODE_FORMATS entry '${AUDIOCPP_AUDIO_DECODE_FORMAT}'. "
+                "Known formats: ${AUDIOCPP_AUDIO_DECODE_KNOWN_FORMATS}")
+        endif()
+        string(TOUPPER "${AUDIOCPP_AUDIO_DECODE_FORMAT}" AUDIOCPP_AUDIO_DECODE_FORMAT_UPPER)
+        list(APPEND AUDIOCPP_AUDIO_DECODE_COMPILE_DEFINITIONS
+            "AUDIOCPP_AUDIO_DECODE_${AUDIOCPP_AUDIO_DECODE_FORMAT_UPPER}=1")
+    endforeach()
     add_subdirectory("${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/external/opus"
         "${CMAKE_CURRENT_BINARY_DIR}/frontend-opus" EXCLUDE_FROM_ALL)
     add_library(frontend_nestegg STATIC "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/external/nestegg/src/nestegg.c")
@@ -42,7 +58,37 @@ if (AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_DECODE)
             "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/modules/audio_decode.cpp"
         INCLUDE_DIRS
             "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/modules"
-            "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/external/miniaudio")
+            "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/external/miniaudio"
+        COMPILE_DEFINITIONS
+            ${AUDIOCPP_AUDIO_DECODE_COMPILE_DEFINITIONS})
+endif()
+
+audiocpp_external_frontend_requested(audio_encode AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_ENCODE)
+if (AUDIOCPP_EXTERNAL_FRONTEND_AUDIO_ENCODE)
+    set(AUDIOCPP_AUDIO_ENCODE_FORMATS "ogg_opus;webm_opus;ogg_vorbis;m4a"
+        CACHE STRING "Semicolon-separated output audio formats for the server audio_encode frontend")
+    set(AUDIOCPP_AUDIO_ENCODE_KNOWN_FORMATS ogg_opus webm_opus ogg_vorbis m4a)
+    set(AUDIOCPP_AUDIO_ENCODE_COMPILE_DEFINITIONS "")
+    foreach(AUDIOCPP_AUDIO_ENCODE_FORMAT IN LISTS AUDIOCPP_AUDIO_ENCODE_FORMATS)
+        list(FIND AUDIOCPP_AUDIO_ENCODE_KNOWN_FORMATS "${AUDIOCPP_AUDIO_ENCODE_FORMAT}"
+            AUDIOCPP_AUDIO_ENCODE_FORMAT_INDEX)
+        if (AUDIOCPP_AUDIO_ENCODE_FORMAT_INDEX EQUAL -1)
+            message(FATAL_ERROR
+                "Unknown AUDIOCPP_AUDIO_ENCODE_FORMATS entry '${AUDIOCPP_AUDIO_ENCODE_FORMAT}'. "
+                "Known formats: ${AUDIOCPP_AUDIO_ENCODE_KNOWN_FORMATS}")
+        endif()
+        string(TOUPPER "${AUDIOCPP_AUDIO_ENCODE_FORMAT}" AUDIOCPP_AUDIO_ENCODE_FORMAT_UPPER)
+        list(APPEND AUDIOCPP_AUDIO_ENCODE_COMPILE_DEFINITIONS
+            "AUDIOCPP_AUDIO_ENCODE_${AUDIOCPP_AUDIO_ENCODE_FORMAT_UPPER}=1")
+    endforeach()
+    audiocpp_register_server_frontend(audio_encode
+        REGISTER_FUNCTION register_audio_encode_module
+        SOURCES
+            "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/modules/audio_encode.cpp"
+        INCLUDE_DIRS
+            "${AUDIOCPP_EXTERNAL_SERVER_FRONTENDS_SOURCE_DIR}/modules"
+        COMPILE_DEFINITIONS
+            ${AUDIOCPP_AUDIO_ENCODE_COMPILE_DEFINITIONS})
 endif()
 
 audiocpp_external_frontend_requested(mp3_encode AUDIOCPP_EXTERNAL_FRONTEND_MP3_ENCODE)

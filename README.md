@@ -18,7 +18,7 @@ cmake -S . -B build/debug \
   -DCMAKE_BUILD_TYPE=Debug \
   -DAUDIOCPP_BUILD_SERVER_FRONTENDS=ON \
   -DAUDIOCPP_SERVER_FRONTENDS_DIR=/path/to/audio.cpp-server-frontends \
-  '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;mp3_encode'
+  '-DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode;audio_encode;mp3_encode'
 ```
 
 `AUDIOCPP_SERVER_FRONTENDS_DIR` points at this package. It may be a sibling
@@ -30,7 +30,7 @@ compiled and linked into `audiocpp_server`.
 ## Docker images
 
 The **Docker (all frontends)** workflow builds CPU, Vulkan, CUDA 12.9.2, and CUDA 13.0.2 images
-for Linux amd64 and arm64. Use CUDA 13 for DGX Spark. The `audio_decode`, `mp3_encode`, `https`, and `websocket` modules below are compiled in. Images
+for Linux amd64 and arm64. Use CUDA 13 for DGX Spark. The `audio_decode`, `audio_encode`, `mp3_encode`, `https`, and `websocket` modules below are compiled in. Images
 use optimized Debug builds with assertions enabled. Packaging strips debug symbols
 from the server, CLI and shared libraries. All model families are included without model weights.
 Plain HTTP remains the default; HTTPS and WebSocket listeners require explicit
@@ -120,12 +120,30 @@ than a slim image so recordings can be transcoded before upload. See
 | Name | Type | Purpose | Docs |
 |---|---|---|---|
 | `bearer_auth` | pre-processing module | Require a bearer token and optionally restrict routes, before the core handler | [bearer_auth.md](docs/bearer_auth.md) |
-| `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus and WebM/Opus ASR input and rewrite it to core WAV input | [audio_decode.md](docs/audio_decode.md) |
+| `audio_decode` | pre-processing module | Accept MP3, FLAC, Ogg/Opus, Ogg/Vorbis, WebM/Opus and MP4/M4A/MOV (AAC) ASR input and rewrite it to core WAV input (Ogg/Vorbis and MP4/M4A/MOV use `ffmpeg`) | [audio_decode.md](docs/audio_decode.md) |
+| `audio_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as Ogg/Opus, WebM/Opus, Ogg/Vorbis or M4A (AAC) using `ffmpeg`; list before `mp3_encode` | [audio_encode.md](docs/audio_encode.md) |
 | `mp3_encode` | pre/post-processing module | Encode speech, task results and completed WAV uploads as MP3 | [mp3_encode.md](docs/mp3_encode.md) |
 | `https` | listener capability | Serve the same in-process server over HTTPS | [https.md](docs/https.md) |
 | `websocket` | listener capability | Serve HTTP plus a WebSocket bridge to the same in-process handler | [websocket.md](docs/websocket.md) |
 
 For adding a new module, see [adding_modules.md](docs/adding_modules.md).
+
+## Tests
+
+`tests/test_audio_formats.py` starts a built server with a dummy model path and
+checks the audio frontends using only the Python standard library and no model
+weights:
+
+```bash
+python3 tests/test_audio_formats.py \
+  --server /path/to/build/bin/audiocpp_server
+```
+
+It expects the default module and format lists. When present, `ffmpeg` and
+`ffprobe` also run the fallback scenarios, which start extra servers with
+`ffprobe` or `ffmpeg` removed from `PATH`. For a build with different encode
+formats, pass their full list with `--expect-formats`, for example
+`--expect-formats wav,mp3`.
 
 ## Pipeline
 

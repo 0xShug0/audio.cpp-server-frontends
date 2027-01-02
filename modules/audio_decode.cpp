@@ -2,6 +2,7 @@
 #include "multipart.h"
 
 #include "common.h"
+#include "encoded_audio_common.h"
 
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/audio/wav_writer.h"
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -60,6 +62,12 @@ enum class EncodedAudioFormat {
     Flac,
     OggOpus,
     WebmOpus,
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+    OggVorbis,
+#endif
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    Mp4Aac,
+#endif
 };
 
 std::string lower_extension(const std::filesystem::path & path) {
@@ -70,13 +78,23 @@ EncodedAudioFormat format_from_extension(std::string_view ext) {
     if (ext == ".mp3" || ext == ".mpa" || ext == ".mpeg") {
         return EncodedAudioFormat::Mp3;
     }
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+    if (ext == ".opus") return EncodedAudioFormat::OggOpus;
+    if (ext == ".ogg" || ext == ".oga") return EncodedAudioFormat::Unknown;
+#else
     if (ext == ".ogg" || ext == ".opus" || ext == ".oga") {
         return EncodedAudioFormat::OggOpus;
     }
+#endif
     if (ext == ".webm" || ext == ".weba") return EncodedAudioFormat::WebmOpus;
     if (ext == ".flac") {
         return EncodedAudioFormat::Flac;
     }
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    if (ext == ".mp4" || ext == ".m4a" || ext == ".mov") {
+        return EncodedAudioFormat::Mp4Aac;
+    }
+#endif
     return EncodedAudioFormat::Unknown;
 }
 
@@ -88,6 +106,14 @@ EncodedAudioFormat sniff_format(std::string_view data) {
     if (data.substr(0, 4) == "OggS" && op_test(nullptr, bytes, data.size()) == 0) {
         return EncodedAudioFormat::OggOpus;
     }
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+    if (data.substr(0, 4) == "OggS") {
+        const auto head = data.substr(0, (std::min)(data.size(), size_t{4096}));
+        if (head.find("\x01vorbis") != std::string_view::npos) {
+            return EncodedAudioFormat::OggVorbis;
+        }
+    }
+#endif
     if (data.size() >= 4 && bytes[0] == 'f' && bytes[1] == 'L' && bytes[2] == 'a' && bytes[3] == 'C') {
         return EncodedAudioFormat::Flac;
     }
@@ -97,6 +123,11 @@ EncodedAudioFormat sniff_format(std::string_view data) {
     if (data.size() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0u) == 0xe0u) {
         return EncodedAudioFormat::Mp3;
     }
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    if (data.size() >= 8 && data.substr(4, 4) == "ftyp") {
+        return EncodedAudioFormat::Mp4Aac;
+    }
+#endif
     return EncodedAudioFormat::Unknown;
 }
 
@@ -113,6 +144,12 @@ ma_encoding_format miniaudio_encoding_format(EncodedAudioFormat format) {
             return ma_encoding_format_flac;
         case EncodedAudioFormat::WebmOpus:
         case EncodedAudioFormat::OggOpus:
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+        case EncodedAudioFormat::OggVorbis:
+#endif
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+        case EncodedAudioFormat::Mp4Aac:
+#endif
         case EncodedAudioFormat::Unknown:
             break;
     }
@@ -127,8 +164,16 @@ std::string format_name(EncodedAudioFormat format) {
             return "FLAC";
         case EncodedAudioFormat::OggOpus:
             return "Ogg/Opus";
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+        case EncodedAudioFormat::OggVorbis:
+            return "Ogg/Vorbis";
+#endif
         case EncodedAudioFormat::WebmOpus:
             return "WebM/Opus";
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+        case EncodedAudioFormat::Mp4Aac:
+            return "MP4/AAC";
+#endif
         case EncodedAudioFormat::Unknown:
             break;
     }
@@ -314,10 +359,128 @@ engine::audio::WavData decode_webm_opus(std::string_view label, std::string_view
     return audio;
 }
 
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC) || defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+std::string trim_error_text(std::string text) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const auto last = text.find_last_not_of(" \t\r\n");
+    return text.substr(first, last - first + 1);
+}
+
+std::optional<int> first_matching_audio_stream_index(
+    const std::filesystem::path & path,
+    std::string_view expected_codec) {
+    const auto result = frontends::run_tool(
+        "ffprobe",
+        {"-v", "error",
+         "-select_streams", "a",
+         "-show_entries", "stream=index,codec_name",
+         "-of", "csv=p=0",
+         path.string()},
+        frontends::ToolStream::Stdout);
+    if (result.exit_code != 0) {
+        return std::nullopt;
+    }
+    std::istringstream lines(result.output_text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const auto comma = line.find(',');
+        if (comma == std::string::npos) {
+            continue;
+        }
+        const auto left = line.substr(0, comma);
+        const auto right = line.substr(comma + 1);
+        std::string index_text;
+        if (right == expected_codec) {
+            index_text = left;
+        } else if (left == expected_codec) {
+            index_text = right;
+        } else {
+            continue;
+        }
+        try {
+            size_t consumed = 0;
+            const int index = std::stoi(index_text, &consumed);
+            if (consumed == index_text.size() && index >= 0) {
+                return index;
+            }
+        } catch (const std::exception &) {
+        }
+    }
+    return std::nullopt;
+}
+
+engine::audio::WavData decode_with_ffmpeg(
+    std::string_view label,
+    std::string_view data,
+    std::string_view format_name,
+    const std::string & extension,
+    std::string_view codec_name) {
+    using engine::runtime::InvalidRequestError;
+    const auto name = std::string(format_name);
+    const auto invalid = [&label, &name](const std::string & detail) {
+        return InvalidRequestError(
+            "Invalid or unsupported " + name + " input: " + std::string(label) +
+            (detail.empty() ? std::string() : ": " + detail));
+    };
+    if (!frontends::ffmpeg_available()) {
+        throw InvalidRequestError(name + " input requires the ffmpeg executable: " + std::string(label));
+    }
+
+    frontends::TemporaryAudioFile input(extension);
+    frontends::TemporaryAudioFile output("wav");
+    {
+        std::ofstream file(input.path(), std::ios::binary | std::ios::trunc);
+        if (!file) {
+            throw std::runtime_error("failed to open temporary " + name + " input: " + input.path().string());
+        }
+        if (!data.empty()) {
+            file.write(data.data(), static_cast<std::streamsize>(data.size()));
+        }
+        if (!file) {
+            throw std::runtime_error("failed to write temporary " + name + " input: " + input.path().string());
+        }
+    }
+
+    std::string audio_stream = "0:a:0";
+    if (const auto index = first_matching_audio_stream_index(input.path(), codec_name)) {
+        audio_stream = "0:" + std::to_string(*index);
+    }
+    const auto result = frontends::run_ffmpeg({
+        "-i", input.path().string(),
+        "-map", audio_stream,
+        "-c:a", "pcm_s16le",
+        "-f", "wav",
+        output.path().string(),
+    });
+    if (result.exit_code != 0) {
+        throw invalid(trim_error_text(result.output_text));
+    }
+    try {
+        return engine::audio::read_wav_f32(output.path());
+    } catch (const std::exception & e) {
+        throw invalid(e.what());
+    }
+}
+#endif
+
 engine::audio::WavData decode_encoded_audio(
     std::string_view label,
     std::string_view data,
     EncodedAudioFormat format) {
+#if defined(AUDIOCPP_AUDIO_DECODE_MP4_AAC)
+    if (format == EncodedAudioFormat::Mp4Aac) {
+        return decode_with_ffmpeg(label, data, "MP4/AAC", "m4a", "aac");
+    }
+#endif
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+    if (format == EncodedAudioFormat::OggVorbis) {
+        return decode_with_ffmpeg(label, data, "Ogg/Vorbis", "ogg", "vorbis");
+    }
+#endif
     if (format == EncodedAudioFormat::WebmOpus) return decode_webm_opus(label, data);
     if (format == EncodedAudioFormat::OggOpus) {
         return decode_ogg_opus(label, data);
@@ -401,7 +564,12 @@ std::optional<std::filesystem::path> convert_path_if_encoded_audio(
         return std::nullopt;
     }
     auto format = format_from_extension(ext);
-    if (format == EncodedAudioFormat::Unknown && !ext.empty()) {
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+    const bool sniff_ogg = ext == ".ogg" || ext == ".oga";
+#else
+    const bool sniff_ogg = false;
+#endif
+    if (format == EncodedAudioFormat::Unknown && !ext.empty() && !sniff_ogg) {
         return std::nullopt;
     }
 
@@ -409,7 +577,13 @@ std::optional<std::filesystem::path> convert_path_if_encoded_audio(
     if (format == EncodedAudioFormat::Unknown) {
         format = sniff_format(bytes);
         if (format == EncodedAudioFormat::Unknown) {
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+            // Keep the previous Ogg/Opus rejection for unreadable .ogg/.oga files.
+            if (!sniff_ogg) return std::nullopt;
+            format = EncodedAudioFormat::OggOpus;
+#else
             return std::nullopt;
+#endif
         }
     }
     const auto decoded = decode_encoded_audio(path.string(), bytes, format);
@@ -419,7 +593,17 @@ std::optional<std::filesystem::path> convert_path_if_encoded_audio(
 EncodedAudioFormat upload_format(const MultipartPart & part) {
     // Browser clients may label WebM recordings as recording.wav.
     const auto format = sniff_format(part.data);
-    return format == EncodedAudioFormat::Unknown ? format_from_extension(lower_extension(part.filename)) : format;
+    if (format != EncodedAudioFormat::Unknown) {
+        return format;
+    }
+#if defined(AUDIOCPP_AUDIO_DECODE_OGG_VORBIS)
+    // Keep the Ogg/Opus rejection for unreadable .ogg/.oga uploads.
+    const auto ext = lower_extension(part.filename);
+    if (ext == ".ogg" || ext == ".oga") {
+        return EncodedAudioFormat::OggOpus;
+    }
+#endif
+    return format_from_extension(lower_extension(part.filename));
 }
 
 bool rewrite_json_transcription(ServerFrontendContext & context, ServerFrontendRequest & request) {
